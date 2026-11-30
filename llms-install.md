@@ -40,12 +40,12 @@ The built entry point is `dist/src/index.js`. If the build fails, report the err
 
 Write the real token into `TIMETOPOST_API_TOKEN` in the settings file. Do not leave the placeholder in place and do not ask the user to edit it later.
 
-5. Restart or refresh the server in Cline's MCP settings. The stdio server exposes 62 tools.
+5. Restart or refresh the server in Cline's MCP settings. The stdio server exposes 98 tools.
 6. Verify the connection by calling the `whoami` tool. It is read only. Tell the user which workspace it returns. If `whoami` fails with an authorization error, ask the user to check the token.
 
 ## Option B: hosted server (browser sign-in)
 
-The hosted server at `https://api.timetopost.co/mcp` exposes 77 tools and uses OAuth, so the user must complete a sign-in in their browser. Add this entry under `mcpServers`:
+The hosted server at `https://api.timetopost.co/mcp` exposes 106 tools and uses OAuth, so the user must complete a sign-in in their browser. Add this entry under `mcpServers`:
 
 ```json
 {
