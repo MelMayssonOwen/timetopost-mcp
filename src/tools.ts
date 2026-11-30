@@ -2,7 +2,7 @@
  * Registers all TimeToPost tools on an McpServer. Each tool is a thin wrapper
  * over a backend REST endpoint, using the caller's bearer token (so the backend
  * enforces auth + org-scoping). `apiFor` returns the API client for the current
- * request — for stdio it's a fixed token; for the remote/OAuth server it's
+ * request, for stdio it's a fixed token; for the remote/OAuth server it's
  * derived per-request from the validated access token.
  */
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -10,7 +10,56 @@ import type { ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { TimeToPostApi, ApiResult } from './api.js';
 
+const TZ_MESSAGE =
+  'scheduledAt needs a timezone. End it with Z for UTC or an offset like +02:00, for example 2026-10-12T09:00:00Z.';
+
 type ApiFor = (extra: unknown) => TimeToPostApi;
+
+/** Shared by the account details write tools. */
+const ACCOUNT_META_WRITE_RULES =
+  'Values must come from list_account_meta_fields (field keys, allowed values and formats); unknown fields are rejected. Passwords, tokens, cookies, proxy logins, IP addresses, phone numbers and email addresses are rejected in every field, custom keys and notes.';
+
+const FIRST_COMMENT_DESCRIPTION =
+  'First comment posted under the post immediately after it publishes, written by the human (never add hashtags or text they did not write). ' +
+  'Supported on X (as your reply), Bluesky, Mastodon, Pixelfed, Telegram and Slack; Instagram, Threads and Facebook only once the account has the comment permission; ignored on other networks. ' +
+  'A string, or {text, networks:{twitter, bluesky, ...}} for per-network text ("" skips a network). A failed comment never fails the post; get_post shows platformData.firstCommentResults.';
+const DM_FUNNEL_DESCRIPTION =
+  'Instagram comment-to-DM funnel created WITH this post (needs an Instagram target and comment management on the workspace). ' +
+  'When someone comments a keyword they get dmTemplate as a private reply (and publicReplyTemplate under their comment, if set). ' +
+  'ON by default and live the moment the post publishes, replying within seconds; active:false saves it paused. Switching it on needs a ' +
+  'publish-capable token (a draft-only token saves it paused). The response carries dmFunnel.status (live | waiting_for_publish | paused) and dmFunnelError.';
+const dmLinkTagsInput = z
+  .object({
+    slug: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/).optional().describe('Readable short-link slug, e.g. clef-melowen-postabc. Default <product>-<handle>-<post>'),
+    channel: z.string().max(32).optional().describe('Platform label, default instagram'),
+    campaign: z.string().max(60).optional().describe('Product / campaign label'),
+    accountHandle: z.string().max(80).optional().describe('Account handle the post runs on (lead_ref)'),
+    postLabel: z.string().max(80).optional().describe('Post id or label (post_ref)'),
+    note: z.string().max(200).optional(),
+  })
+  .strict()
+  .optional()
+  .describe('Farm tags for the tracked go short link (https://go.<product>/<slug>)');
+const dmFunnelInput = z
+  .object({
+    keywords: z.array(z.string().min(1).max(64)).min(1).max(20).describe('Comment keywords, e.g. ["CHECKLIST"]; case, width and apostrophes are ignored'),
+    dmTemplate: z.string().min(1).max(1000).describe('DM text written by the human; {{link}} marks where the link goes, otherwise it is appended'),
+    leadUrl: z.string().url().describe('HTTPS link sent in the DM. With trackClicks false, this exact URL is sent'),
+    publicReplyTemplate: z.string().max(500).nullable().optional().describe('Optional public reply under the comment, e.g. "Sent you a DM!"'),
+    integrationId: z.string().min(1).optional().describe('Instagram integration id; only needed when the post goes to several Instagram accounts'),
+    name: z.string().max(100).optional(),
+    dailyCap: z.number().int().min(1).max(50).optional(),
+    promoCode: z.string().optional().describe('Optional active Stripe promotion code appended as ?promo='),
+    utmCampaign: z.string().max(60).optional(),
+    trackClicks: z.boolean().optional().describe('Track link clicks (default true). False sends leadUrl exactly as given: no redirect, no shortener, no added parameters'),
+    linkTags: dmLinkTagsInput,
+    active: z.boolean().optional().describe('false = save paused; default true'),
+  })
+  .strict();
+const firstCommentInput = z.union([
+  z.string().max(8000),
+  z.object({ text: z.string().max(8000).optional(), networks: z.record(z.string().max(8000)).optional() }).strict(),
+]);
 
 /**
  * Server-level guidance sent to MCP clients at initialize, and appended to the
@@ -19,7 +68,7 @@ type ApiFor = (extra: unknown) => TimeToPostApi;
  */
 export const WRITING_STYLE_GUIDELINE =
   "Writing style for any post content you draft: write like the account's human owner, not like an AI. " +
-  'NEVER use em-dashes or en-dashes (—, –) or double hyphens (--); use a period, comma or colon instead. ' +
+  'NEVER use em dashes, en dashes or double hyphens; use a period, comma or colon instead. ' +
   'Skip hashtag spam (0-1 hashtags), filler openers ("Exciting news!") and rocket/sparkle emoji. ' +
   "Before drafting, read the account's recent posts with list_posts and match their voice, casing and rhythm.";
 
@@ -73,7 +122,7 @@ const connectAppBaseUrl = () =>
 
 /**
  * Which capability each tool needs (backend core/api-tokens.ts). Enforced
- * server-side in middleware on the REST routes these tools proxy — a
+ * server-side in middleware on the REST routes these tools proxy, a
  * draft-scoped token calling a `publish` tool gets a 403 no matter what a tool
  * description claims.
  *
@@ -94,17 +143,26 @@ export const TOOL_CAPABILITIES: Record<string, 'read' | 'draft' | 'publish'> = {
   list_boards: 'read',
   list_posts: 'read',
   get_post: 'read',
+  list_accounts: 'read',
+  list_account_meta_fields: 'read',
+  get_account_meta: 'read',
+  set_account_meta: 'draft',
+  bulk_set_account_meta: 'draft',
+  get_account_meta_history: 'read',
+  get_analytics_by_meta: 'read',
   upload_media: 'draft',
   prepare_media_upload: 'draft',
   finalize_media_upload: 'draft',
   schedule_post: 'draft',
   publish_post: 'publish',
+  update_post: 'publish',
   cancel_post: 'draft',
   get_engagement_summary: 'read',
   get_optimal_times: 'read',
   scheduler_status: 'read',
   create_digest_drafts: 'draft',
   create_drafts: 'draft',
+  import_posts_csv: 'draft',
   read_article_draft: 'read',
   edit_article_draft: 'draft',
   review_article_draft: 'draft',
@@ -117,9 +175,6 @@ export const TOOL_CAPABILITIES: Record<string, 'read' | 'draft' | 'publish'> = {
   list_approvals: 'read',
   shorts_generate: 'draft',
   generate_short_video: 'draft',
-  persona_create: 'draft',
-  persona_list: 'read',
-  persona_status: 'read',
   shorts_status: 'read',
   publish_thread: 'publish',
   list_brands: 'read',
@@ -132,9 +187,17 @@ export const TOOL_CAPABILITIES: Record<string, 'read' | 'draft' | 'publish'> = {
   autoseo_verify_site: 'draft',
   autoseo_list_sites: 'read',
   autoseo_configure: 'draft',
+  autoseo_set_approval_mode: 'publish',
+  build_in_public_configure: 'publish',
+  resolve_approval: 'publish',
+  dm_funnel_activate: 'publish',
   autoseo_auto_configure: 'draft',
   autoseo_propose_topics: 'draft',
+  autoseo_mine_questions: 'draft',
+  autoseo_rising_phrases: 'draft',
   autoseo_generate_post: 'draft',
+  autoseo_import_article: 'publish',
+  autoseo_import_batch: 'publish',
   keyword_research: 'draft',
   keyword_add_to_plan: 'draft',
   create_posts_from_source: 'draft',
@@ -143,6 +206,28 @@ export const TOOL_CAPABILITIES: Record<string, 'read' | 'draft' | 'publish'> = {
   create_dm_funnel: 'draft',
   list_dm_funnels: 'read',
   list_funnel_hits: 'read',
+  reach_summary: 'read',
+  reach_list_posts: 'read',
+  reach_get_post: 'read',
+  reach_hints: 'read',
+  list_creators: 'read',
+  add_creator: 'draft',
+  remove_creator: 'draft',
+  list_inspiration: 'read',
+  add_inspiration: 'draft',
+  update_inspiration: 'draft',
+  list_hooks: 'read',
+  add_hook: 'draft',
+  remove_hook: 'draft',
+  remove_inspiration: 'draft',
+  get_ai_usage: 'read',
+  create_video_spinoff: 'draft',
+  get_test_settings: 'read',
+  set_test_settings: 'draft',
+  create_test_from_url: 'draft',
+  list_tests: 'read',
+  test_results: 'read',
+  promote_winner: 'draft',
 };
 
 /**
@@ -173,17 +258,26 @@ export const TOOL_ANNOTATIONS: Record<keyof typeof TOOL_CAPABILITIES, ToolAnnota
   list_boards: { title: 'List Boards', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   list_posts: { title: 'List Posts', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   get_post: { title: 'Get Post', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  list_accounts: { title: 'List Accounts', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  list_account_meta_fields: { title: 'List Account Detail Fields', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  get_account_meta: { title: 'Get Account Details', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  set_account_meta: { title: 'Set Account Details', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  bulk_set_account_meta: { title: 'Bulk Set Account Details', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  get_account_meta_history: { title: 'Account Details History', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  get_analytics_by_meta: { title: 'Analytics By Account Details', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   upload_media: { title: 'Upload Media', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   prepare_media_upload: { title: 'Prepare Media Upload', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   finalize_media_upload: { title: 'Finalize Media Upload', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   schedule_post: { title: 'Schedule Post', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   publish_post: { title: 'Publish Post', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  update_post: { title: 'Update / Reschedule Post', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   cancel_post: { title: 'Cancel Post', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   get_engagement_summary: { title: 'Get Engagement Summary', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   get_optimal_times: { title: 'Get Optimal Times', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   scheduler_status: { title: 'Scheduler Status', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   create_digest_drafts: { title: 'Create Digest Drafts', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   create_drafts: { title: 'Create Drafts', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  import_posts_csv: { title: 'Import Posts CSV', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   read_article_draft: { title: 'Read Article Draft', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   edit_article_draft: { title: 'Edit Article Draft', readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   review_article_draft: { title: 'Review Article Draft', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -196,9 +290,6 @@ export const TOOL_ANNOTATIONS: Record<keyof typeof TOOL_CAPABILITIES, ToolAnnota
   list_approvals: { title: 'List Approvals', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   shorts_generate: { title: 'Generate Short', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   generate_short_video: { title: 'Generate Short Video', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
-  persona_create: { title: 'Create Persona', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-  persona_list: { title: 'List Personas', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  persona_status: { title: 'Persona Status', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   shorts_status: { title: 'Shorts Status', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   publish_thread: { title: 'Publish Thread', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   list_brands: { title: 'List Brands', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -211,9 +302,17 @@ export const TOOL_ANNOTATIONS: Record<keyof typeof TOOL_CAPABILITIES, ToolAnnota
   autoseo_verify_site: { title: 'AutoSEO Verify Site', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   autoseo_list_sites: { title: 'AutoSEO List Sites', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   autoseo_configure: { title: 'AutoSEO Configure', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  autoseo_set_approval_mode: { title: 'AutoSEO Set Approval Mode', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  build_in_public_configure: { title: 'Build In Public Configure', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  resolve_approval: { title: 'Resolve Approval', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  dm_funnel_activate: { title: 'DM Funnel Activate', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   autoseo_auto_configure: { title: 'AutoSEO Auto Configure', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   autoseo_propose_topics: { title: 'AutoSEO Propose Topics', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  autoseo_mine_questions: { title: 'AutoSEO Mine Questions', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  autoseo_rising_phrases: { title: 'AutoSEO Rising Phrases', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   autoseo_generate_post: { title: 'AutoSEO Generate Post', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  autoseo_import_article: { title: 'AutoSEO Import Article', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  autoseo_import_batch: { title: 'AutoSEO Import Articles (batch)', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   keyword_research: { title: 'Keyword Research', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   keyword_add_to_plan: { title: 'Add Keyword To Plan', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   create_posts_from_source: { title: 'Create Posts From Source', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -222,6 +321,28 @@ export const TOOL_ANNOTATIONS: Record<keyof typeof TOOL_CAPABILITIES, ToolAnnota
   create_dm_funnel: { title: 'Create DM Funnel', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   list_dm_funnels: { title: 'List DM Funnels', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   list_funnel_hits: { title: 'List Funnel Hits', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  reach_summary: { title: 'Reach Summary', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  reach_list_posts: { title: 'Reach Posts', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  reach_get_post: { title: 'Reach Post Detail', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  reach_hints: { title: 'Reach Hints', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  list_creators: { title: 'List Creators', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  add_creator: { title: 'Add Creator', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  remove_creator: { title: 'Remove Creator', readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  list_inspiration: { title: 'List Inspiration', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  add_inspiration: { title: 'Add Inspiration', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  update_inspiration: { title: 'Update Inspiration', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  list_hooks: { title: 'List Hooks', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  add_hook: { title: 'Add Hook', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  remove_hook: { title: 'Remove Hook', readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  remove_inspiration: { title: 'Remove Inspiration', readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  get_ai_usage: { title: 'Get AI Usage', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  create_video_spinoff: { title: 'Create Video Spin-off', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  get_test_settings: { title: 'Get Test Settings', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  set_test_settings: { title: 'Set Test Settings', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  create_test_from_url: { title: 'Create Test From URL', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  list_tests: { title: 'List Tests', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  test_results: { title: 'Test Results', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  promote_winner: { title: 'Promote Winner', readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
 };
 
 /**
@@ -230,16 +351,16 @@ export const TOOL_ANNOTATIONS: Record<keyof typeof TOOL_CAPABILITIES, ToolAnnota
  */
 export function capabilityNote(name: string): string {
   if (name === 'schedule_post') {
-    return 'CAPABILITY: `draft` when scheduledAt is omitted (creates a DRAFT that never goes out on its own); `publish` when scheduledAt is set, because the scheduler will push it to a live audience. A draft-scoped token that passes scheduledAt gets a 403 — drop scheduledAt and hand the draft to a human.';
+    return 'CAPABILITY: `draft` when scheduledAt is omitted (creates a DRAFT that never goes out on its own); `publish` when scheduledAt is set, because the scheduler will push it to a live audience. A draft-scoped token that passes scheduledAt gets a 403, drop scheduledAt and hand the draft to a human.';
   }
   const cap = TOOL_CAPABILITIES[name] ?? 'read';
   if (cap === 'publish') {
-    return 'CAPABILITY: `publish` — this can reach a LIVE AUDIENCE. A draft-scoped token gets a 403 here; a human must approve at timetopost.co instead.';
+    return 'CAPABILITY: `publish`: this can reach a LIVE AUDIENCE. A draft-scoped token gets a 403 here; a human must approve at timetopost.co instead.';
   }
   if (cap === 'draft') {
-    return 'CAPABILITY: `draft` — creates content that cannot reach an audience on its own. Safe for a draft-only agent token.';
+    return 'CAPABILITY: `draft`: creates content that cannot reach an audience on its own. Safe for a draft-only agent token.';
   }
-  return 'CAPABILITY: `read` — side-effect-free.';
+  return 'CAPABILITY: `read`: side-effect-free.';
 }
 
 /**
@@ -275,6 +396,31 @@ function withCapabilityNotes(target: McpServer): McpServer {
   } as McpServer;
 }
 
+const importArticleShape = {
+  title: z.string().min(1).max(300).describe('Article title (max 300 chars)'),
+  slug: z
+    .string()
+    .min(1)
+    .max(200)
+    .describe('Lowercase kebab-case URL slug, unique per site (a-z, 0-9, -). Deduped: a slug already live on the site is skipped.'),
+  markdown: z
+    .string()
+    .min(1)
+    .describe('The finished article body in Markdown. If faq is given and a question is not already in the body, an FAQ section is appended so the FAQ markup matches visible text.'),
+  description: z.string().min(1).max(2000).describe('Meta description / excerpt (max 2000 chars)'),
+  faq: z
+    .array(z.object({ question: z.string().min(1), answer: z.string().min(1) }))
+    .max(30)
+    .optional()
+    .describe('Optional FAQ pairs, rendered visibly and emitted as FAQPage JSON-LD'),
+  publishAt: z
+    .string()
+    .describe('ISO 8601 datetime WITH timezone offset or Z, e.g. 2026-11-03T09:00:00+01:00. A past time publishes on the next scheduler tick.'),
+  author: z.string().min(1).max(120).describe('Byline name (max 120 chars)'),
+  canonicalSource: z.string().url().optional().describe('Optional absolute URL of the article if it already exists elsewhere; becomes the canonical URL'),
+  tags: z.array(z.string().min(1)).max(50).optional().describe('Optional tags'),
+};
+
 export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
   // Every tool description gains its capability note; registration below is unchanged.
   const server = withCapabilityNotes(mcpServer);
@@ -282,6 +428,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
   const api = (extra: unknown) => ({
     get: (path: string) => requestWithMcpHeader(apiFor(extra), 'GET', path),
     post: (path: string, body?: unknown) => requestWithMcpHeader(apiFor(extra), 'POST', path, body),
+    patch: (path: string, body?: unknown) => requestWithMcpHeader(apiFor(extra), 'PATCH', path, body),
     delete: (path: string) => requestWithMcpHeader(apiFor(extra), 'DELETE', path),
   });
 
@@ -290,7 +437,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
     {
       title: 'Who am I',
       description:
-        "Return the authenticated TimeToPost user, bound organization and any org warning — plus THIS credential's capabilities (read / draft / publish) and canPublish. CALL THIS FIRST: a DRAFT-ONLY token can create drafts but is 403ed by every route that reaches a live audience (publish, schedule, approve, DM-send), so check canPublish before you plan any publishing step.",
+        "Return the authenticated TimeToPost user, bound organization and any org warning, plus THIS credential's capabilities (read / draft / publish) and canPublish. CALL THIS FIRST: a DRAFT-ONLY token can create drafts but is 403ed by every route that reaches a live audience (publish, schedule, approve, DM-send), so check canPublish before you plan any publishing step.",
       inputSchema: {},
     },
     async (_args, extra) => toContent(await api(extra).get('/api/auth/me'))
@@ -301,7 +448,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
     {
       title: 'Capability map (start here)',
       description:
-        "START HERE when mapping what TimeToPost can do. Returns the authoritative machine-readable capability map: post statuses + lifecycle, thread rules, per-platform platformData shapes, the engine-draft approval lifecycle and idempotency contract, the org/multi-account model (incl. the brand-vs-BrandVoice terminology distinction), metrics fields + ingestion cadence, AutoSEO, DM Funnels beta, the Weekly X Trend-Rider, the warm-outbound DM engager loop, backlink/email outreach, the link shortener + click analytics, Launch with TTP, the link-in-bio public profile, and THIS org's live connections including token-refresh semantics (e.g. X access tokens live 2h by design and refresh automatically at publish — a past expiresAt with hasRefreshCapability=true is normal, NOT a dead integration). Trust this over inferences from other tools' raw fields.",
+        "START HERE when mapping what TimeToPost can do. Returns the authoritative machine-readable capability map: post statuses + lifecycle, thread rules, per-platform platformData shapes, the engine-draft approval lifecycle and idempotency contract, the org/multi-account model (incl. the brand-vs-BrandVoice terminology distinction), metrics fields + ingestion cadence, AutoSEO, DM Funnels, the Weekly X Trend-Rider, the warm-outbound DM engager loop, backlink/email outreach, the link shortener + click analytics, Launch with TTP, the link-in-bio public profile, and THIS org's live connections including token-refresh semantics (e.g. X access tokens live 2h by design and refresh automatically at publish, a past expiresAt with hasRefreshCapability=true is normal, NOT a dead integration). Trust this over inferences from other tools' raw fields.",
       inputSchema: {},
     },
     async (_args, extra) => toContent(await api(extra).get('/api/capabilities'))
@@ -365,7 +512,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
     'list_integrations',
     {
       title: 'List connected accounts',
-      description: 'List the social/platform integrations for the active org and their connection status. Kick requires exactly one explicitly selected integration id in accountIds and its trusted metadata.broadcasterUserId for its own channel.',
+      description: 'List the social/platform integrations for the active org and their connection status. Kick requires exactly one explicitly selected integration id in accountIds and its trusted metadata.broadcasterUserId for its own channel. Each account also has accountProfileId (the account id used by the account details tools) and meta_summary (role and status from its account details, or null when none are set).',
       inputSchema: {},
     },
     async (_args, extra) => toContent(await api(extra).get('/api/integrations'))
@@ -397,7 +544,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
   // These four existed only on the hosted surface (PRs #383/#384). Without them
   // an npm/stdio MCP client cannot upload media AT ALL, which also breaks the
   // reference-image flow generate_short_video depends on. Keep both surfaces in
-  // lockstep — mcp-parity.test.ts asserts it.
+  // lockstep, mcp-parity.test.ts asserts it.
 
   server.registerTool(
     'add_to_collection',
@@ -515,7 +662,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
     {
       title: 'List Pinterest boards',
       description:
-        "List the active org's connected Pinterest account's boards (id, name, privacy, pin count). Call this before schedule_post with a pinterest platform target — Pinterest requires platformData.pinterest.boardId on every pin, and boardId must be one of the ids returned here. 404s if no Pinterest integration is connected.",
+        "List the active org's connected Pinterest account's boards (id, name, privacy, pin count). Call this before schedule_post with a pinterest platform target. Pinterest requires platformData.pinterest.boardId on every pin, and boardId must be one of the ids returned here. 404s if no Pinterest integration is connected.",
       inputSchema: {},
     },
     async (_args, extra) => toContent(await api(extra).get('/api/integrations/pinterest/boards'))
@@ -525,16 +672,28 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
     'list_posts',
     {
       title: 'List posts',
-      description: 'List posts for the active org. Optionally filter by status.',
+      description:
+        'List posts for the active org. Optionally filter by status. Account detail filters (account_role, device_type, warmed_up, account_meta) return only posts with at least one account whose details at publish match, and add targets (one row per account the post went to) to each post; include_targets adds them without filtering. Filter values come from list_account_meta_fields.',
       inputSchema: {
         status: z
           .enum(['DRAFT', 'SCHEDULED', 'PUBLISHING', 'PUBLISHED', 'FAILED', 'PARTIAL'])
           .optional()
           .describe('Only return posts in this status'),
+        account_role: z.string().optional().describe('Only posts sent to an account with this role at publish, e.g. satellite'),
+        device_type: z.string().optional().describe('Only posts sent to an account with this device type at publish (farm pack workspaces)'),
+        warmed_up: z.boolean().optional().describe('Only posts sent to an account that was warmed up (true) or not (false) at publish (farm pack workspaces)'),
+        account_meta: z.record(z.string()).optional().describe('Any account detail field = value at publish, e.g. {"product": "clef"}. Custom keys as "custom.<key>"'),
+        include_targets: z.boolean().optional().describe('Add targets to each post without filtering'),
       },
     },
-    async ({ status }, extra) => {
-      const result = await api(extra).get('/api/posts');
+    async ({ status, account_role, device_type, warmed_up, account_meta, include_targets }, extra) => {
+      const q = new URLSearchParams();
+      if (account_role) q.set('account_role', account_role);
+      if (device_type) q.set('device_type', device_type);
+      if (typeof warmed_up === 'boolean') q.set('warmed_up', String(warmed_up));
+      for (const [k, v] of Object.entries(account_meta ?? {})) q.set(`account_meta.${k}`, v);
+      if (include_targets) q.set('include', 'targets');
+      const result = await api(extra).get('/api/posts' + (q.toString() ? `?${q.toString()}` : ''));
       if (status && result.ok && result.data && typeof result.data === 'object') {
         const posts = (result.data as { posts?: any[] }).posts ?? [];
         const normalizedStatus = status.toLowerCase();
@@ -552,10 +711,146 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
     {
       title: 'Get a post',
       description:
-        'Fetch a single post by id (must belong to the active org): content, platforms, status (DRAFT|SCHEDULED|PUBLISHING|PUBLISHED|FAILED|PARTIAL), scheduledAt/publishedAt, mediaUrls, and platformData including per-platform published post ids/urls and thread segments. Use after publishing to confirm the post actually went out and to get platform permalinks.',
+        'Fetch a single post by id (must belong to the active org): content, platforms, status (DRAFT|SCHEDULED|PUBLISHING|PUBLISHED|FAILED|PARTIAL), scheduledAt/publishedAt, mediaUrls, and platformData including per-platform published post ids/urls and thread segments. Use after publishing to confirm the post actually went out and to get platform permalinks. targets lists one row per account the post went to (status, url, platform post id, published_at) with meta: the account details pinned at publish (version, values and at_publish computed values such as warmed_up), or null when none were set.',
       inputSchema: { id: z.string().describe('Post id') },
     },
-    async ({ id }, extra) => toContent(await api(extra).get(`/api/posts/${encodeURIComponent(id)}`))
+    async ({ id }, extra) => toContent(await api(extra).get(`/api/posts/${encodeURIComponent(id)}?include=meta`))
+  );
+
+  server.registerTool(
+    'list_accounts',
+    {
+      title: 'List accounts with their details',
+      description:
+        'List the social accounts of the active org with their current account details (role, product, niche, status, custom fields, and warm-up, device and network fields in farm pack workspaces). Each account has an id (use it as account_id in the other account details tools), provider, handle, connected, integration_id, meta, computed values (such as account_age_days and warmed_up), meta_version and posts_count. Accounts that are not connected yet are listed too. Filters: provider, connected, and any account detail field = value (values from list_account_meta_fields).',
+      inputSchema: {
+        provider: z.string().optional().describe('Only accounts on this network, e.g. instagram'),
+        connected: z.boolean().optional().describe('Only connected (true) or not connected (false) accounts'),
+        warmed_up: z.boolean().optional().describe('Only warmed up (true) or not warmed up (false) accounts (farm pack workspaces)'),
+        filters: z.record(z.string()).optional().describe('Account detail field = value, e.g. {"role": "satellite", "device_type": "android"}. Custom keys as "custom.<key>"'),
+      },
+    },
+    async ({ provider, connected, warmed_up, filters }, extra) => {
+      const q = new URLSearchParams();
+      if (provider) q.set('provider', provider);
+      if (typeof connected === 'boolean') q.set('connected', String(connected));
+      if (typeof warmed_up === 'boolean') q.set('warmed_up', String(warmed_up));
+      for (const [k, v] of Object.entries(filters ?? {})) q.set(k, v);
+      return toContent(await api(extra).get('/api/accounts' + (q.toString() ? `?${q.toString()}` : '')));
+    }
+  );
+
+  server.registerTool(
+    'list_account_meta_fields',
+    {
+      title: 'List account detail fields',
+      description:
+        'List the account detail fields this workspace can use: key, label, type, allowed values, limits and format, plus the rules for custom fields and whether the farm pack is on. Call this before set_account_meta or bulk_set_account_meta: values must come from this list.',
+      inputSchema: {},
+    },
+    async (_args, extra) => toContent(await api(extra).get('/api/accounts/meta/fields'))
+  );
+
+  server.registerTool(
+    'get_account_meta',
+    {
+      title: 'Get account details',
+      description:
+        'Get the account details of one account: version, valid_from, valid_to, meta (the values) and computed values. Pass at (a date) to get the details as they were at that time.',
+      inputSchema: {
+        account_id: z.string().describe('Account id from list_accounts (or accountProfileId from list_integrations)'),
+        at: z.string().optional().describe('Optional date, YYYY-MM-DD or ISO 8601. Omit for the current details'),
+      },
+    },
+    async ({ account_id, at }, extra) =>
+      toContent(await api(extra).get(`/api/accounts/${encodeURIComponent(account_id)}/meta` + (at ? `?at=${encodeURIComponent(at)}` : '')))
+  );
+
+  server.registerTool(
+    'set_account_meta',
+    {
+      title: 'Set account details',
+      description:
+        ACCOUNT_META_WRITE_RULES +
+        ' Sets account details on one account. Only the keys you send change; null clears a field; custom keys merge one by one (null deletes a key). mode "change" (default) starts a new version so posts already published keep the old details; mode "correction" fixes the current version in place and every post pinned to it follows. effective_from (a past date) backdates a change: it applies from that date until the next recorded version, and posts published in that range are re-pinned. Saving the same values writes nothing (changed: false).',
+      inputSchema: {
+        account_id: z.string().describe('Account id from list_accounts'),
+        values: z.record(z.unknown()).describe('Field key = value, e.g. {"role": "satellite", "custom": {"theme_page_name": "Sight reading daily"}}'),
+        mode: z.enum(['change', 'correction']).optional().describe('change (default): a new version from now or effective_from. correction: fix the current version in place'),
+        effective_from: z.string().optional().describe('Optional past date (YYYY-MM-DD or ISO 8601) the change applies from. Future dates are rejected'),
+        note: z.string().optional().describe('Optional short note on why the details changed'),
+      },
+    },
+    async ({ account_id, values, mode, effective_from, note }, extra) =>
+      toContent(await api(extra).patch(`/api/accounts/${encodeURIComponent(account_id)}/meta`, { values, mode, effective_from, note }))
+  );
+
+  server.registerTool(
+    'bulk_set_account_meta',
+    {
+      title: 'Set account details on many accounts',
+      description:
+        ACCOUNT_META_WRITE_RULES +
+        ' Sets the same account details on up to 200 accounts in one call, by account_ids or by filter (provider, collection_id, role, lifecycle_status, device_slot). Send values or preset_id. Every account must belong to the active org or nothing is written. Same mode, effective_from and note rules as set_account_meta. Returns per account { id, changed, version }.',
+      inputSchema: {
+        account_ids: z.array(z.string()).max(200).optional().describe('Account ids from list_accounts. Send this or filter'),
+        filter: z
+          .object({
+            provider: z.string().optional(),
+            collection_id: z.string().optional(),
+            role: z.string().optional(),
+            lifecycle_status: z.string().optional(),
+            device_slot: z.string().optional(),
+          })
+          .optional()
+          .describe('Select accounts by network, collection or current details. Send this or account_ids'),
+        values: z.record(z.unknown()).optional().describe('Field key = value, as in set_account_meta. Send this or preset_id'),
+        preset_id: z.string().optional().describe('Apply a saved preset instead of values'),
+        mode: z.enum(['change', 'correction']).optional().describe('change (default) or correction'),
+        effective_from: z.string().optional().describe('Optional past date the change applies from'),
+        note: z.string().optional().describe('Optional short note'),
+      },
+    },
+    async ({ account_ids, filter, values, preset_id, mode, effective_from, note }, extra) =>
+      toContent(await api(extra).post('/api/accounts/meta/bulk', { account_ids, filter, values, preset_id, mode, effective_from, note }))
+  );
+
+  server.registerTool(
+    'get_account_meta_history',
+    {
+      title: 'Account details history',
+      description:
+        "List every version of one account's details, newest first: valid_from, valid_to, values, who changed them (changed_by, changed_via ui, api, mcp, import or preset), change_note, amended_at for corrections, and changes (field, before, after) against the previous version.",
+      inputSchema: { account_id: z.string().describe('Account id from list_accounts') },
+    },
+    async ({ account_id }, extra) => toContent(await api(extra).get(`/api/accounts/${encodeURIComponent(account_id)}/meta/history`))
+  );
+
+  server.registerTool(
+    'get_analytics_by_meta',
+    {
+      title: 'Analytics by account details',
+      description:
+        'Compare post results by account details. Groups published posts (one row per account a post went to) by 1 or 2 fields of the account details pinned at publish, and returns per group n (posts with metrics), accounts, avg, median and sum of one metric. group_by accepts account detail fields from list_account_meta_fields, warmed_up (farm pack workspaces), provider, account (handle) and custom.<key>. Missing values are grouped as "not set". Default range: the last 90 days, 5,000 posts max. Example: group_by "device_type,warmed_up", metric "views".',
+      inputSchema: {
+        group_by: z.string().describe('1 or 2 fields, comma separated, e.g. "role" or "device_type,warmed_up"'),
+        metric: z
+          .enum(['views', 'reach', 'likes', 'comments', 'shares', 'saves', 'impressions', 'engagement_rate'])
+          .optional()
+          .describe('Metric to compare. Default views'),
+        from: z.string().optional().describe('Optional start date (YYYY-MM-DD or ISO 8601). Default 90 days before to'),
+        to: z.string().optional().describe('Optional end date. Default now'),
+        provider: z.string().optional().describe('Optional network filter, e.g. tiktok'),
+      },
+    },
+    async ({ group_by, metric, from, to, provider }, extra) => {
+      const q = new URLSearchParams({ group_by });
+      if (metric) q.set('metric', metric);
+      if (from) q.set('from', from);
+      if (to) q.set('to', to);
+      if (provider) q.set('provider', provider);
+      return toContent(await api(extra).get(`/api/analytics/by-meta?${q.toString()}`));
+    }
   );
 
   server.registerTool(
@@ -563,8 +858,8 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
     {
       title: 'Schedule / draft a post',
       description:
-        'DRIBBBLE: set platformData.dribbble.title (1–200 characters) and exactly one GIF/JPG/PNG image <=8MB, exactly 400x300 or 800x600. Select one account with image-upload permission via accountIds. No text-only posts, videos, or threads. Accepted uploads may be processing; uncertain delivery holds automatic retries. ' +
-        'Create a post. Provide a future ISO scheduledAt to schedule it (omit for a draft). platforms are provider keys like "instagram", "tiktok", "twitter", "pinterest". For TIKTOK, platformData.tiktok is REQUIRED and every field in it must be an answer YOU GOT FROM THE HUMAN: who can see the post (privacy), whether comments, duet and stitch are allowed, and whether it promotes their own brand or a third party. Never invent, assume or default those values, and never carry them over from a previous post: TikTok requires the creator to choose them with nothing pre-selected. Call get_tiktok_creator_info first to see the audiences this account may pick and which interactions it has switched off. An incomplete block is rejected naming the fields still missing; in a mixed request only TikTok is refused and the other platforms are still scheduled. TikTok needs mediaUrls and posts to ONE TikTok account at a time. For PINTEREST, mediaUrls must contain exactly one image URL, and platformData.pinterest.boardId is REQUIRED — call list_boards first to get a valid boardId; content becomes the pin description (≤500 chars), platformData.pinterest.title is the pin title (≤100 chars). Optional brand: a niche/play attribution tag for per-play engagement rollups (auto-registers; see list_brands) — NOT the AI BrandVoice writing-style profile. ' +
+        'DRIBBBLE: set platformData.dribbble.title (1 to 200 characters) and exactly one GIF/JPG/PNG image <=8MB, exactly 400x300 or 800x600. Select one account with image-upload permission via accountIds. No text-only posts, videos, or threads. Accepted uploads may be processing; uncertain delivery holds automatic retries. ' +
+        'Create a post. Provide a future ISO scheduledAt to schedule it (omit for a draft). platforms are provider keys like "instagram", "tiktok", "twitter", "pinterest". For TIKTOK, platformData.tiktok is REQUIRED and every field in it must be an answer YOU GOT FROM THE HUMAN: who can see the post (privacy), whether comments, duet and stitch are allowed, and whether it promotes their own brand or a third party. Never invent, assume or default those values, and never carry them over from a previous post: TikTok requires the creator to choose them with nothing pre-selected. Call get_tiktok_creator_info first to see the audiences this account may pick and which interactions it has switched off. An incomplete block is rejected naming the fields still missing; in a mixed request only TikTok is refused and the other platforms are still scheduled. TikTok needs mediaUrls and posts to ONE TikTok account at a time. For PINTEREST, mediaUrls must contain exactly one image URL, and platformData.pinterest.boardId is REQUIRED, call list_boards first to get a valid boardId; content becomes the pin description (≤500 chars), platformData.pinterest.title is the pin title (≤100 chars). Optional brand: a niche/play attribution tag for per-play engagement rollups (auto-registers; see list_brands). NOT the AI BrandVoice writing-style profile. ' +
         'YOUTUBE SHORTS: set platformData.youtube.short=true to publish a YouTube Short (there is no separate Shorts API: the video must be vertical or square and at most 3 minutes, otherwise it is refused with a plain error). The title is optional and defaults to the first line of content (max 100 chars); #Shorts is appended to the description if missing; privacy defaults to private (platformData.youtube.privacyStatus). The published URL is stored as https://youtube.com/shorts/<id>. ' +
         'KICK CHAT: one plain-text message, at most 500 grapheme clusters and 2048 UTF-8 bytes, sent as the connected customer to their own channel only. Select exactly one Kick integration from list_integrations in accountIds and set platformData.kick = {integrationId: that id, broadcasterUserId: its metadata.broadcasterUserId}. Do not invent a channel ID or choose an arbitrary audience. No feed posts, video, media, threads, or other unsupported post fields. An uncertain send is held for review and must never be automatically resubmitted. ' +
         WRITING_STYLE_GUIDELINE,
@@ -576,14 +871,17 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
         allAccounts: z.boolean().optional().describe('Explicit fan-out for supported providers; never replaces the required Kick account selection.'),
         scheduledAt: z
           .string()
+          .regex(/\d{2}:\d{2}.*(?:Z|[+-]\d{2}(?::?\d{2})?)$/i, TZ_MESSAGE)
           .optional()
-          .describe('ISO-8601 timestamp in the future; omit to save as a draft'),
+          .describe('ISO 8601 timestamp in the future, with Z or an offset such as +02:00; omit to save as a draft'),
         mediaUrls: z.array(z.string()).optional().describe('Optional media URLs'),
         thread: z
           .array(z.string().min(1).max(280))
           .max(24)
           .optional()
           .describe('X/Twitter thread: tweets 2..N published as chained replies to content'),
+        firstComment: firstCommentInput.optional().describe(FIRST_COMMENT_DESCRIPTION),
+        dmFunnel: dmFunnelInput.optional().describe(DM_FUNNEL_DESCRIPTION),
         platformData: z
           .object({
             listmonk: z.object({
@@ -595,6 +893,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
             pixelfed: z.object({ visibility: z.enum(['private', 'unlisted', 'public']).optional() }).strict().optional().describe('Defaults to public. Pixelfed posts need 1 to 4 images.'),
             lemmy: z.object({ integrationId: z.string().min(1), communityId: z.number().int().positive(), title: z.string().min(1).max(200), url: z.string().url().optional() }).strict().optional(),
             twitch: z.object({ integrationId: z.string().min(1), broadcasterId: z.string().regex(/^\d+$/), sharedChatAcknowledged: z.literal(true) }).strict().describe('Own-channel text chat, maximum 500 characters; no attachments or threads. Acknowledge that user-token messages reach every Shared Chat session channel.').optional(),
+            instagram: z.object({ isStory: z.boolean().optional(), isTrialReel: z.boolean().optional(), trialGraduation: z.enum(['MANUAL', 'SS_PERFORMANCE']).optional(), variantOf: z.string().trim().min(1).max(120).optional(), variantChanges: z.array(z.enum(['text_position', 'hook', 'audio'])).max(3).optional() }).strict().optional().describe('Instagram options. isStory=true posts as a Story: exactly one image or video, no caption, no first comment, no DM funnel. isTrialReel=true posts a trial reel (shown to non-followers first; exactly one video; trialGraduation MANUAL by default or SS_PERFORMANCE). The API cannot report trial status later, so it is recorded at post time. variantOf = id of the original post and variantChanges (text_position|hook|audio) feed the UGC variants comparison.'),
             youtube: z.object({ privacyStatus: z.enum(['private', 'unlisted', 'public']).optional().describe('Defaults to private.'), short: z.boolean().optional().describe('Publish as a YouTube Short: vertical or square video, at most 3 minutes.'), title: z.string().trim().max(100).optional().describe('Optional; defaults to the first line of content, max 100 chars.') }).strict().optional().describe('YouTube options. short=true publishes a Short; #Shorts is appended to the description if missing.'),
             slack: z.object({ integrationId: z.string().min(1), channelId: z.string().regex(/^[CG][A-Z0-9]{8,}$/) }).strict().optional(),
             kick: z.object({ integrationId: z.string().min(1), broadcasterUserId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict().optional().describe('Own-channel chat only. Use the selected integration id and its trusted metadata.broadcasterUserId from list_integrations.'),
@@ -636,7 +935,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
           .describe('Brand/niche tag for per-play engagement rollups (auto-registers)'),
       }).strict(),
     },
-    async ({ content, platforms, accountIds, collection, allAccounts, scheduledAt, mediaUrls, thread, platformData, brand }, extra) =>
+    async ({ content, platforms, accountIds, collection, allAccounts, scheduledAt, mediaUrls, thread, firstComment, dmFunnel, platformData, brand }, extra) =>
       toContent(
         await api(extra).post('/api/posts', {
           content,
@@ -647,6 +946,8 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
           scheduledAt,
           mediaUrls,
           thread,
+          firstComment,
+          dmFunnel,
           platformData,
           brand,
         })
@@ -663,6 +964,31 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
     },
     async ({ id }, extra) =>
       toContent(await api(extra).post(`/api/posts/${encodeURIComponent(id)}/publish`))
+  );
+
+  server.registerTool(
+    'update_post',
+    {
+      title: 'Update / reschedule a post',
+      description:
+        'Edit a draft or scheduled post IN PLACE: same post id, no delete and re-create. Send only what changes. scheduledAt moves it to a new future time (ISO 8601 with Z or an offset such as +02:00) and also schedules a draft; draft=true takes it out of the queue. content replaces the text, mediaUrls replaces the media list, accountIds replaces the target accounts (ids from list_integrations; an account may be added only on networks that need no extra per-post choices, such as X, LinkedIn, Facebook, Instagram, Threads, Bluesky, Mastodon, Telegram, Discord, Farcaster). The same per-network limits as schedule_post apply. Published, publishing and failed posts cannot be edited (409). The old time can no longer fire once the call returns; the post publishes at the new time. Moving a draft into the queue counts toward the plan post limit; moving an already scheduled post does not.',
+      inputSchema: z.object({
+        postId: z.string().min(1).describe('Post id (from schedule_post or list_posts)'),
+        scheduledAt: z
+          .string()
+          .regex(/\d{2}:\d{2}.*(?:Z|[+-]\d{2}(?::?\d{2})?)$/i, TZ_MESSAGE)
+          .optional()
+          .describe('New future time, ISO 8601 with Z or an offset such as +02:00'),
+        draft: z.literal(true).optional().describe('true: unschedule it and keep it as a draft'),
+        content: z.string().optional().describe('Replacement text/caption'),
+        mediaUrls: z.array(z.string().min(1)).optional().describe('Replacement media list ([] removes all media)'),
+        accountIds: z.array(z.string().min(1)).min(1).optional().describe('Replacement target account ids from list_integrations'),
+        firstComment: firstCommentInput.nullable().optional().describe('Replacement first comment (same shape as schedule_post). null or "" removes it.'),
+        dmFunnel: dmFunnelInput.nullable().optional().describe('Add or edit the post\'s Instagram DM funnel (same shape as schedule_post dmFunnel); null pauses it. Works on published posts too (live at once).'),
+      }).strict(),
+    },
+    async ({ postId, ...changes }, extra) =>
+      toContent(await api(extra).patch(`/api/posts/${encodeURIComponent(postId)}`, changes))
   );
 
   server.registerTool(
@@ -701,7 +1027,8 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
     'scheduler_status',
     {
       title: 'Scheduler health',
-      description: 'Health of the background post scheduler (last tick, failures).',
+      description:
+        "Health of the background post scheduler. Returns when it last ticked and recent failure counts; check it when scheduled posts are late.",
       inputSchema: {},
     },
     async (_args, extra) => toContent(await api(extra).get('/api/scheduler/status'))
@@ -713,7 +1040,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
    * mechanism was never digest-specific (sourceKind is just a label on the
    * batch); create_digest_drafts is kept forever for existing integrations,
    * create_drafts is the accurate, non-digest-implying alias for new callers.
-   * Keep both registrations byte-for-byte identical apart from name/title —
+   * Keep both registrations byte-for-byte identical apart from name/title:
    * the MCP surface-parity test asserts the hosted and npm tool lists match.
    */
   const createDraftsInputSchema = {
@@ -722,7 +1049,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
       .string()
       .optional()
       .describe(
-        'Brand/niche ATTRIBUTION TAG for per-play engagement rollups (e.g. "emplaw-watchdog"), auto-registers on first use — see list_brands. NOT the AI BrandVoice writing-style profile (GET/PATCH /api/ai/brand-voice); an org has one BrandVoice but can tag posts with many brands.'
+        'Brand/niche ATTRIBUTION TAG for per-play engagement rollups (e.g. "emplaw-watchdog"), auto-registers on first use, see list_brands. NOT the AI BrandVoice writing-style profile (GET/PATCH /api/ai/brand-voice); an org has one BrandVoice but can tag posts with many brands.'
       ),
     variants: z
       .array(
@@ -785,8 +1112,8 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
     {
       title: 'Create engine drafts (pending approval)',
       description:
-        'Submit a batch of platform drafts for one engine artifact (e.g. a digest issue). Drafts are ALWAYS created pending_approval and NEVER auto-publish — a human must approve_draft (or use the dashboard) first. Idempotent on external_ref: resends update still-pending drafts, never duplicate or resurrect decided ones, and never overwrite a pending draft a human edited in the dashboard. platform accepts provider keys (twitter|linkedin|instagram|tiktok|wordpress|...) plus aliases x/x_post/x_thread (→ twitter). segments: 1 element = single post; 2+ on twitter = thread. link is appended to the final segment at approval when absent. schedule_hint: "optimal" or a future ISO datetime. account_ids: integration id(s) from list_integrations the post must target; REQUIRED when the org has several connected accounts on the platform, or approval is refused as ambiguous. ' +
-        'Alias: create_drafts is the same tool under a name that doesn\'t imply "digest-only" — the mechanism is generic to any engine artifact. ' +
+        'Submit a batch of platform drafts for one engine artifact (e.g. a digest issue). Drafts are ALWAYS created pending_approval and NEVER auto-publish, a human must approve_draft (or use the dashboard) first. Idempotent on external_ref: resends update still-pending drafts, never duplicate or resurrect decided ones, and never overwrite a pending draft a human edited in the dashboard. platform accepts provider keys (twitter|linkedin|instagram|tiktok|wordpress|...) plus aliases x/x_post/x_thread (→ twitter). segments: 1 element = single post; 2+ on twitter = thread. link is appended to the final segment at approval when absent. schedule_hint: "optimal" or a future ISO datetime. account_ids: integration id(s) from list_integrations the post must target; REQUIRED when the org has several connected accounts on the platform, or approval is refused as ambiguous. ' +
+        'Alias: create_drafts is the same tool under a name that doesn\'t imply "digest-only", the mechanism is generic to any engine artifact. ' +
         WRITING_STYLE_GUIDELINE,
       inputSchema: createDraftsInputSchema,
     },
@@ -798,12 +1125,34 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
     {
       title: 'Create engine drafts (pending approval)',
       description:
-        'Call prompt_suggest first and base the prompt on the top result. Submit a batch of platform drafts for one engine artifact (a digest issue, a generated content batch, anything). Drafts are ALWAYS created pending_approval and NEVER auto-publish — a human must approve_draft (or use the dashboard) first. Idempotent on external_ref: resends update still-pending drafts, never duplicate or resurrect decided ones, and never overwrite a pending draft a human edited in the dashboard. platform accepts provider keys (twitter|linkedin|instagram|tiktok|wordpress|...) plus aliases x/x_post/x_thread (→ twitter). segments: 1 element = single post; 2+ on twitter = thread. link is appended to the final segment at approval when absent. schedule_hint: "optimal" or a future ISO datetime. account_ids: integration id(s) from list_integrations the post must target; REQUIRED when the org has several connected accounts on the platform, or approval is refused as ambiguous. ' +
-        'This is the same underlying batch-draft mechanism as create_digest_drafts (kept for existing integrations) — this name drops the misleading "digest" implication; prefer this name for new integrations. ' +
+        'Call prompt_suggest first and base the prompt on the top result. Submit a batch of platform drafts for one engine artifact (a digest issue, a generated content batch, anything). Drafts are ALWAYS created pending_approval and NEVER auto-publish, a human must approve_draft (or use the dashboard) first. Idempotent on external_ref: resends update still-pending drafts, never duplicate or resurrect decided ones, and never overwrite a pending draft a human edited in the dashboard. platform accepts provider keys (twitter|linkedin|instagram|tiktok|wordpress|...) plus aliases x/x_post/x_thread (→ twitter). segments: 1 element = single post; 2+ on twitter = thread. link is appended to the final segment at approval when absent. schedule_hint: "optimal" or a future ISO datetime. account_ids: integration id(s) from list_integrations the post must target; REQUIRED when the org has several connected accounts on the platform, or approval is refused as ambiguous. ' +
+        'This is the same underlying batch-draft mechanism as create_digest_drafts (kept for existing integrations), this name drops the misleading "digest" implication; prefer this name for new integrations. ' +
         WRITING_STYLE_GUIDELINE,
       inputSchema: createDraftsInputSchema,
     },
     createDraftsHandler
+  );
+
+  server.registerTool(
+    'import_posts_csv',
+    {
+      title: 'Import posts CSV (drafts only)',
+      description:
+        'Import a CSV of posts as DRAFTS ONLY. Nothing is scheduled or published. dry_run true validates each row and writes nothing: supported network, a connected account in this org, the per-network character limit, the date, and media URL syntax. dry_run false creates pending drafts through the same path as create_drafts. Columns: text, scheduled_at, timezone, network, account, media_urls, first_comment, link, tags. Header names are case-insensitive. Also accepts calendar export headers (Message, Social network, Social profile, Date, Time) and a Postiz posts JSON object ({ posts: [...] } with content, publishDate, and integration). Duplicates match account, scheduled time, and a hash of the text. At most 200 rows and 1 MB per request. Rejected rows come back as rejectedCsv. first_comment is posted as the first comment under the post after it publishes, on networks that allow it (X, Bluesky, Mastodon, Pixelfed, Telegram, Slack; Instagram, Threads and Facebook only once their comment permission is granted). tags are stored on the draft and are not published. A status column is ignored.',
+      inputSchema: {
+        csv: z.string().min(1).describe('UTF-8 CSV text, or a Postiz posts JSON object. Max 1 MB and 200 data rows.'),
+        dry_run: z.boolean().describe('true validates only. false creates drafts. Never schedules or publishes.'),
+        default_timezone: z.string().optional().describe('IANA timezone used when a row has a date without an offset and no timezone column. Example: Europe/Paris.'),
+      },
+    },
+    async ({ csv, dry_run, default_timezone }, extra) =>
+      toContent(
+        await api(extra).post('/api/drafts/import-csv', {
+          csv,
+          dryRun: dry_run,
+          defaultTimezone: default_timezone,
+        })
+      )
   );
 
   const articleIdSchema = z.string().min(1).describe('Article or article draft id');
@@ -877,16 +1226,25 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
     'list_articles',
     {
       title: 'List Articles',
-      description: 'List published articles visible to the active organization, optionally filtered by site.',
+      description:
+        'List articles. Optionally filter by siteId, status (scheduled, generating, publishing, published, failed) ' +
+        'and source (generated or import), and select a page. Use source "import" with status "scheduled" to inspect ' +
+        'the queue of imported articles waiting for their publishAt.',
       inputSchema: {
         siteId: z.string().min(1).optional().describe('Optional connected AutoSEO site id'),
+        status: z.enum(['scheduled', 'generating', 'publishing', 'published', 'failed']).optional().describe('Optional status filter'),
+        source: z.enum(['generated', 'import']).optional().describe('Optional origin filter: generated by AutoSEO or imported'),
         page: z.number().int().min(1).optional().describe('Results page, starting at 1'),
+        pageSize: z.number().int().min(1).max(100).optional().describe('Results per page, up to 100'),
       },
     },
-    async ({ siteId, page }, extra) => {
+    async ({ siteId, status, source, page, pageSize }, extra) => {
       const params = new URLSearchParams();
       if (siteId) params.set('siteId', siteId);
+      if (status) params.set('status', status);
+      if (source) params.set('source', source);
       if (page !== undefined) params.set('page', String(page));
+      if (pageSize !== undefined) params.set('pageSize', String(pageSize));
       const query = params.toString();
       return toContent(await requestWithMcpHeader(apiFor(extra), 'GET', `/api/articles${query ? `?${query}` : ''}`));
     }
@@ -953,7 +1311,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
     {
       title: 'Approve + schedule a draft (human gate)',
       description:
-        'HUMAN GATE: approve a pending draft and schedule the real post in one step. Only call this when the human operator has reviewed the draft and told you to approve it — never approve autonomously. Optional edits: replacement segments and/or an explicit future scheduled_for (otherwise schedule_hint is resolved: "optimal" → the org\'s best-times model, fallback +2h). Multi-segment twitter drafts publish as a thread. ACCOUNT TARGET: in an org with several connected accounts on the draft\'s platform, pass account_ids (or create the draft with account_ids); approval never guesses and the scheduler never fans out.',
+        'HUMAN GATE: approve a pending draft and schedule the real post in one step. Only call this when the human operator has reviewed the draft and told you to approve it, never approve autonomously. Optional edits: replacement segments and/or an explicit future scheduled_for (otherwise schedule_hint is resolved: "optimal" → the org\'s best-times model, fallback +2h). Multi-segment twitter drafts publish as a thread. ACCOUNT TARGET: in an org with several connected accounts on the draft\'s platform, pass account_ids (or create the draft with account_ids); approval never guesses and the scheduler never fans out.',
       inputSchema: {
         draft_id: z.string(),
         segments: z.array(z.string().min(1)).min(1).max(24).optional(),
@@ -973,6 +1331,154 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
           ...(scheduled_for ? { scheduledFor: scheduled_for } : {}),
           ...(account_ids && account_ids.length > 0 ? { accountIds: account_ids } : {}),
         })
+      )
+  );
+
+  server.registerTool(
+    'autoseo_set_approval_mode',
+    {
+      title: 'Turn blog auto-publishing on or off',
+      description:
+        'One switch for blog auto-publishing: set approvalMode "auto" (articles that pass the automated ' +
+        'checks publish on cadence, no approval, no dashboard) or "draft" (every article waits for approval) ' +
+        'on one or more sites (siteIds) or on EVERY connected site of the active org (all: true). Only ever ' +
+        'touches the org this credential is bound to (check whoami first). "auto" needs a publish-capable ' +
+        'token. Returns per site the stored approvalMode and effectiveApprovalMode (what the runner will ' +
+        'really do; a search-recovery clamp can keep a site on draft, with the reason).',
+      inputSchema: {
+        approvalMode: z.enum(['draft', 'auto']).describe('"auto" = publish without approval; "draft" = approval queue'),
+        siteIds: z.array(z.string()).optional().describe('Site ids from autoseo_list_sites. Omit when all is true.'),
+        all: z.boolean().optional().describe('true = every connected site in the active org. Omit when siteIds is given.'),
+      },
+    },
+    async ({ approvalMode, siteIds, all }, extra) =>
+      toContent(
+        await api(extra).post('/api/autoseo/approval-mode', {
+          approvalMode,
+          ...(siteIds && siteIds.length ? { siteIds } : {}),
+          ...(all === true ? { all: true } : {}),
+        })
+      )
+  );
+
+  server.registerTool(
+    'build_in_public_configure',
+    {
+      title: 'Configure the Build-in-Public automation',
+      description:
+        'Update the Build-in-Public automation (GitHub shipped-feature posts) without the dashboard. Two levels. ' +
+        'ORG-WIDE (no `repo`): mode "AUTO" posts without approval (needs a publish-capable token), "APPROVE" keeps each draft in the approvals rail; enabled, tone, dailyLimit, postMode, digest schedule, repoFilter, branchFilter. ' +
+        'PER REPO (pass `repo` = "owner/name", a repo already connected): routeTo "accounts" + accountIds (integration ids from list_integrations) or routeTo "collection" + collectionId (from build_in_public_status targets:true) picks where THAT repo posts; routeTo "none" puts the repo back on the org-wide behavior. ' +
+        'Also per repo: cadence ("merge" = a draft for every change, "daily" or "weekly" = one roll-up post), approval ("APPROVE" = drafts for review, the default; "AUTO" = scheduled at the best time, needs a publish-capable token), sources (any of prs, releases, tags, pushes), ignoreBots, ignoreChores, voice (a short note on how the posts should sound), linkUrl (shortened and click-tracked), dayOfWeek and hourUtc for the roll-up, branch. ' +
+        'A newly routed repo defaults to approval APPROVE, cadence weekly, sources prs + releases. Existing repos with no route keep working exactly as before. Only the fields you pass change. Returns the saved settings. Read the current state with build_in_public_status.',
+      inputSchema: {
+        mode: z.enum(['AUTO', 'APPROVE']).optional().describe('Org-wide. AUTO = post without approval; APPROVE = approval rail'),
+        enabled: z.boolean().optional(),
+        tone: z.string().optional(),
+        dailyLimit: z.number().int().min(0).max(25).optional(),
+        postMode: z.enum(['per-pr', 'digest']).optional(),
+        digestFrequency: z.enum(['daily', 'weekly']).optional(),
+        digestDayOfWeek: z.number().int().min(0).max(6).optional(),
+        digestHourUtc: z.number().int().min(0).max(23).optional(),
+        maxPostsPerWeek: z.number().int().min(0).max(100).optional(),
+        repoFilter: z.string().nullable().optional().describe('Org-wide comma-separated repos; null = all repos'),
+        branchFilter: z.string().optional(),
+        repo: z.string().optional().describe('Per-repo settings: the connected repo as "owner/name". When set, the per-repo fields below apply to that repo only.'),
+        routeTo: z.enum(['accounts', 'collection', 'none']).optional().describe('Per repo: where its posts go. accounts needs accountIds, collection needs collectionId, none clears the route.'),
+        accountIds: z.array(z.string()).optional().describe('Per repo: integration ids (from list_integrations) when routeTo is accounts.'),
+        collectionId: z.string().optional().describe('Per repo: collection id (from build_in_public_status targets:true) when routeTo is collection.'),
+        cadence: z.enum(['merge', 'daily', 'weekly']).optional().describe('Per repo: merge = a draft for every change, daily or weekly = one roll-up post.'),
+        approval: z.enum(['APPROVE', 'AUTO']).optional().describe('Per repo: APPROVE = drafts wait for review (default); AUTO = scheduled at the best time.'),
+        sources: z.array(z.enum(['prs', 'releases', 'tags', 'pushes'])).optional().describe('Per repo: what counts as news. Default prs + releases.'),
+        ignoreBots: z.boolean().optional().describe('Per repo: skip changes made by bots (default true).'),
+        ignoreChores: z.boolean().optional().describe('Per repo: skip chore and housekeeping changes (default true).'),
+        voice: z.string().nullable().optional().describe('Per repo: a short voice or template note. null clears it.'),
+        linkUrl: z.string().nullable().optional().describe('Per repo: link added to its posts, shortened and click-tracked. null clears it.'),
+        dayOfWeek: z.number().int().min(0).max(6).optional().describe('Per repo: weekday of the weekly roll-up, Sunday = 0.'),
+        hourUtc: z.number().int().min(0).max(23).optional().describe('Per repo: hour (UTC) of the daily or weekly roll-up.'),
+        branch: z.string().nullable().optional().describe('Per repo: branch to watch; null = org default.'),
+      },
+    },
+    async (args, extra) => {
+      const a = args as Record<string, unknown>;
+      if (a.repo) {
+        const body: Record<string, unknown> = { repo: a.repo };
+        if (a.routeTo !== undefined) body.kind = a.routeTo;
+        for (const k of ['accountIds', 'collectionId', 'cadence', 'approval', 'sources', 'ignoreBots', 'ignoreChores', 'voice', 'linkUrl', 'dayOfWeek', 'hourUtc', 'branch']) {
+          if (a[k] !== undefined) body[k] = a[k];
+        }
+        return toContent(await api(extra).patch('/api/build-in-public/repos/route', body));
+      }
+      const keys = ['mode', 'enabled', 'tone', 'dailyLimit', 'postMode', 'digestFrequency', 'digestDayOfWeek', 'digestHourUtc', 'maxPostsPerWeek', 'repoFilter', 'branchFilter'];
+      const body: Record<string, unknown> = {};
+      for (const k of keys) if (a[k] !== undefined) body[k] = a[k];
+      return toContent(await api(extra).patch('/api/build-in-public/config', body));
+    }
+  );
+
+  server.registerTool(
+    'resolve_approval',
+    {
+      title: 'Approve, schedule, send or reject any approvals-rail item',
+      description:
+        "Act on one item from list_approvals, for ANY source, without the dashboard. Valid actions per source: posts: approve (schedules it) or reject. trends: approve (posts now), schedule (needs scheduledAt) or reject. build-in-public: approve (posts the tweet now) or reject. dms: approve (marks the DM approved), send (sends an approved DM) or reject (skips the lead). Returns the updated item. approve, schedule and send reach a live audience and need a publish-capable token. Only call approve/send when the human asked for it or has set this automation to run without approval.",
+      inputSchema: {
+        source: z.enum(['posts', 'trends', 'build-in-public', 'dms']),
+        id: z.string().describe('Item id from list_approvals'),
+        action: z.enum(['approve', 'reject', 'schedule', 'send']),
+        scheduledAt: z.string().optional().describe('Future ISO datetime (trends schedule; optional override for posts approve)'),
+        reason: z.string().optional().describe('Optional rejection reason (posts)'),
+      },
+    },
+    async ({ source, id, action, scheduledAt, reason }, extra) => {
+      const e = encodeURIComponent(id);
+      const client = api(extra);
+      const routes: Record<string, Record<string, () => ReturnType<typeof client.get>>> = {
+        posts: {
+          approve: () => client.post(`/api/drafts/${e}/approve`, scheduledAt ? { scheduledFor: scheduledAt } : {}),
+          reject: () => client.post(`/api/drafts/${e}/reject`, reason ? { reason } : {}),
+        },
+        trends: {
+          approve: () => client.post(`/api/trends/${e}/approve`, {}),
+          schedule: () => {
+            if (!scheduledAt) throw new Error('resolve_approval: trends schedule needs scheduledAt (future ISO datetime)');
+            return client.post(`/api/trends/${e}/schedule`, { scheduledAt });
+          },
+          reject: () => client.post(`/api/trends/${e}/reject`, {}),
+        },
+        'build-in-public': {
+          approve: () => client.post(`/api/build-in-public/events/${e}/approve`, {}),
+          reject: () => client.post(`/api/build-in-public/events/${e}/reject`, {}),
+        },
+        dms: {
+          approve: () => client.patch(`/api/warm-leads/${e}/approve`, {}),
+          send: () => client.post(`/api/warm-leads/${e}/send-dm`, {}),
+          reject: () => client.patch(`/api/warm-leads/${e}`, { status: 'BOUNCED' }),
+        },
+      };
+      const run = routes[source]?.[action];
+      if (!run) throw new Error(`resolve_approval: unsupported source/action ${source}/${action}`);
+      return toContent(await run());
+    }
+  );
+
+  server.registerTool(
+    'dm_funnel_activate',
+    {
+      title: 'Activate or deactivate a DM funnel',
+      description:
+        'Switch an Instagram comment-to-DM funnel (from create_dm_funnel / list_dm_funnels) ON so matching ' +
+        'comments get the private-reply DM automatically, or pass active:false to switch it off. Activation ' +
+        'sends real DMs and needs a publish-capable token. On a post that has not published yet the funnel is ' +
+        'armed (waitingForPublish:true) and goes live the moment the post publishes.',
+      inputSchema: {
+        funnelId: z.string().describe('Funnel id from list_dm_funnels'),
+        active: z.boolean().optional().describe('true (default) = activate; false = deactivate'),
+      },
+    },
+    async ({ funnelId, active }, extra) =>
+      toContent(
+        await api(extra).post(`/api/dm-funnels/${encodeURIComponent(funnelId)}/${active === false ? 'deactivate' : 'activate'}`, {})
       )
   );
 
@@ -1001,15 +1507,14 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
       title: 'List all pending approvals (unified rail)',
       description:
         'READ-ONLY view of the unified approvals rail (TIM-97-style aggregation): returns everything currently ' +
-        'awaiting human review across ALL FOUR automation sources in one call — posts (EngineDraft, the ' +
+        'awaiting human review across ALL FOUR automation sources in one call, posts (EngineDraft, the ' +
         'create_digest_drafts/create_drafts queue), trends (Weekly X Trend-Rider drafts), build-in-public ' +
-        '(GitHub-shipped-feature tweet drafts) and dms (warm-lead engager DMs) — normalized into a common ' +
+        '(GitHub-shipped-feature tweet drafts) and dms (warm-lead engager DMs), normalized into a common ' +
         'shape { id, source, status, title, preview, createdAt, actions } with per-source PENDING counts. ' +
         'Optional source narrows to one queue; optional status (default PENDING) selects a different stage ' +
-        '(APPROVED|POSTED|REJECTED). This tool only reads the queue — it never approves or rejects anything. ' +
-        'approve_draft/reject_draft remain the only MCP-side approval actions, and only for the "posts" ' +
-        '(EngineDraft) source; per-source approval for trends, build-in-public and DMs stays a dashboard ' +
-        "action for now. Each item's actions array documents the exact REST endpoint (path/method) a human-" +
+        '(APPROVED|POSTED|REJECTED). This tool only reads the queue, it never approves or rejects anything. ' +
+        'Act on any item with resolve_approval (all four sources) or approve_draft/reject_draft (posts). ' +
+        "Each item's actions array documents the exact REST endpoint (path/method) a human-" +
         'facing UI would call next for that item.',
       inputSchema: {
         source: z
@@ -1036,7 +1541,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
     {
       title: 'Generate an AI Short draft',
       description:
-        'Call prompt_suggest first and base the prompt on the top result. Generate an approval-ready AI Short from an existing source and place it in the human review rail as a PENDING EngineDraft. Pro-only and allowance-capped before model/media spend. source.kind accepts "autoseo" with articlePostId, "ship-digest" with text/title/url, "trend" with draftId, "template" with slug/variables, or "raw" with title/text/url. The backend produces a grounded script JSON, an ElevenLabs voiceover with word timings when configured (OpenAI TTS plus Whisper fallback), a ShortSpec for the client renderer, stores audio in Minio, and returns draftId/spec/script. It never publishes. The human must render/approve later via the dashboard or attach-render flow.' +
+        'Call prompt_suggest first and base the prompt on the top result. Generate an approval-ready AI Short from an existing source and place it in the human review rail as a PENDING EngineDraft. Pro-only and allowance-capped before model/media spend. source.kind accepts "autoseo" with articlePostId, "ship-digest" with text/title/url, "trend" with draftId, "template" with slug/variables, or "raw" with title/text/url. The backend produces a grounded script JSON, a voiceover with word timings when configured, a ShortSpec for the client renderer, stores audio in Minio, and returns draftId/spec/script. It never publishes. The human must render/approve later via the dashboard or attach-render flow.' +
         ' Pass format "tutorial" for the faceless step-by-step tutorial (hook text in frame 1, numbered steps, word-by-word pop captions, and a comment-keyword end card such as Comment POST), or "faceless_quote" for short original lines over a background. keyword threads one search keyword through the on-screen text, the script and the caption. screens attaches your own screenshots (publicUrl from finalize_media_upload) to the first steps, each with an optional zoomTo rect in 0..1 image coordinates.',
       inputSchema: {
         source: z
@@ -1045,7 +1550,6 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
         platforms: z.array(z.enum(['tiktok', 'instagram', 'youtube'])).optional(),
         brand: z.string().optional().describe('Optional brand/niche attribution tag for per-play rollups'),
         scheduleHint: z.string().optional().describe('Optional "optimal" or future ISO datetime hint'),
-        personaId: z.string().optional().describe('Optional active AI Presenter persona id'),
         format: z
           .enum(['standard', 'tutorial', 'faceless_quote'])
           .optional()
@@ -1067,14 +1571,13 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
           .describe('Up to 5 of your own screenshots for the first steps, in order'),
       },
     },
-    async ({ source, platforms, brand, scheduleHint, personaId, format, keyword, commentKeyword, screens }, extra) =>
+    async ({ source, platforms, brand, scheduleHint, format, keyword, commentKeyword, screens }, extra) =>
       toContent(
         await api(extra).post('/api/shorts/generate', {
           source,
           platforms,
           brand,
           scheduleHint,
-          personaId,
           format,
           keyword,
           commentKeyword,
@@ -1088,13 +1591,13 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
     {
       title: 'Generate a finished AI short video',
       description:
-        'Call prompt_suggest first and base the prompt on the top result. Generate a FINISHED, PUBLISHABLE vertical (9:16) short video with an AI video model (Veo 3.1, Kling 2.5 or Grok Imagine) and get back a hosted mp4 publicUrl. The provider clip becomes a muted ShortSpec scene. The server adds the configured ElevenLabs/OpenAI voiceover, burns word-timed karaoke captions, and returns the ffmpeg-assembled result. Pass video.publicUrl into schedule_post mediaUrls (tiktok/instagram/youtube). Always disclose the generated visual as AI-generated when you post it.\n\n' +
-        'Pick a genre — each one exists because of ONE retention mechanic:\n' +
-        '- "asmr_loop": a hyper-tactile satisfying clip cut as a SEAMLESS LOOP (last frame === first frame), which gets rewatched 3-5x per viewer. REQUIRES imageUrl (the start frame it loops back to) and a Veo key. Single unbroken shot, no cuts.\n' +
-        '- "what_if": an absurd premise filmed as a dead-serious documentary. The tension between the two IS the hook. Kling by default (2 credits); Grok is the cheap explicit override.\n' +
+        'Call prompt_suggest first and base the prompt on the top result. Generate a FINISHED, PUBLISHABLE vertical (9:16) short video with an AI video model (three engines: loop, realism, fast) and get back a hosted mp4 publicUrl. The provider clip becomes a muted ShortSpec scene. The server adds the configured voiceover, burns word-timed karaoke captions, and returns the ffmpeg-assembled result. Pass video.publicUrl into schedule_post mediaUrls (tiktok/instagram/youtube). Always disclose the generated visual as AI-generated when you post it.\n\n' +
+        'Pick a genre, each one exists because of ONE retention mechanic:\n' +
+        '- "asmr_loop": a hyper-tactile satisfying clip cut as a SEAMLESS LOOP (last frame === first frame), which gets rewatched 3-5x per viewer. REQUIRES imageUrl (the start frame it loops back to) and the loop engine. Single unbroken shot, no cuts.\n' +
+        '- "what_if": an absurd premise filmed as a dead-serious documentary. The tension between the two IS the hook. The realism engine by default (2 credits); the fast engine is the cheap explicit override.\n' +
         '- "pov_historical": first-person POV of a historical/disaster moment. Stakes plus a TIMER in the first line ("you have 10 minutes"). Photorealism is the hook.\n' +
-        '- "character_series": a recurring character held visually identical across episodes. Pass referenceImageUrls (up to 3) of the character — that is what stops them drifting, and consistency is the entire moat of this format.\n\n' +
-        'Reference/start images are ordinary hosted media: upload them with prepare_media_upload -> PUT -> finalize_media_upload and pass the returned publicUrl(s). You do not write the model prompt: give a `concept` (one line) plus any genre fields and the server builds the shot/camera/lighting/pacing prompt. Provider is chosen per genre; override with provider only if you know why. Weighted credits follow the subscription billing period (calendar fallback): Grok costs 1, Kling costs 2, Veo costs 2 on the default Fast tier or 5 if the deployment overrides to Standard; Pro gets 6, Growth 12, trials 2, and Free/Starter 0. Requests that exceed the allowance 429. ' +
+        '- "character_series": a recurring character held visually identical across episodes. Pass referenceImageUrls (up to 3) of the character, that is what stops them drifting, and consistency is the entire moat of this format.\n\n' +
+        'Reference/start images are ordinary hosted media: upload them with prepare_media_upload -> PUT -> finalize_media_upload and pass the returned publicUrl(s). You do not write the model prompt: give a `concept` (one line) plus any genre fields and the server builds the shot/camera/lighting/pacing prompt. Provider is chosen per genre; override with provider only if you know why. Weighted credits follow the subscription billing period (calendar fallback): the fast engine costs 1, the realism engine costs 2, the loop engine costs 2 on the default tier or 5 if the deployment uses the Standard tier; Pro gets 6, Growth 12, trials 2, and Free/Starter 0. Requests that exceed the allowance 429. ' +
         WRITING_STYLE_GUIDELINE,
       inputSchema: {
         genre: z
@@ -1108,14 +1611,14 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
           .optional()
           .describe('Optional exact narration. Defaults to the genre premise/timer/episode line, then concept.'),
         prompt: z.string().optional().describe('Escape hatch: send this to the model verbatim instead of the built prompt.'),
-        durationSeconds: z.number().optional().describe('Veo accepts 4|6|8 (snapped); Kling snaps to 5|10; Grok 1-15. Default 8.'),
-        imageUrl: z.string().optional().describe('Start frame. REQUIRED for asmr_loop — the loop pins the last frame back to it.'),
+        durationSeconds: z.number().optional().describe('The loop engine accepts 4|6|8 (snapped); the realism engine snaps to 5|10; the fast engine 1 to 15. Default 8.'),
+        imageUrl: z.string().optional().describe('Start frame. REQUIRED for asmr_loop, the loop pins the last frame back to it.'),
         referenceImageUrls: z
           .array(z.string())
           .max(3)
           .optional()
           .describe('Up to 3 hosted character/product images (prepare_media_upload). Holds character_series consistent.'),
-        provider: z.enum(['veo', 'grok', 'kling']).optional().describe('Override per-genre routing. Veo is required for seamless loops; Kling is the realism default for what_if/pov_historical; Grok is a cheap explicit-override option.'),
+        provider: z.enum(['loop', 'realism', 'fast', 'veo', 'grok', 'kling']).optional().describe('Override per-genre routing with loop, realism or fast. The loop engine is required for seamless loops; the realism engine is the default for what_if/pov_historical; the fast engine is a cheap explicit-override option.'),
         refine: z.boolean().optional().describe('Run the LLM critique pass over the built prompt. Default true.'),
         subject: z.string().optional(),
         setting: z.string().optional(),
@@ -1185,56 +1688,6 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
   );
 
   server.registerTool(
-    'persona_create',
-    {
-      title: 'Create AI Presenter persona',
-      description:
-        'Create a DRAFT AI Presenter persona for the active org and start/resume provider minting. Requires Presenter Pack when billing is enabled.',
-      inputSchema: {
-        displayName: z.string(),
-        roleLabel: z.string().optional(),
-        bio: z.string().optional(),
-        brand: z.string().optional(),
-        companyProfileId: z.string().optional(),
-        audience: z.string().optional(),
-        doSay: z.array(z.string()).optional(),
-        dontSay: z.array(z.string()).optional(),
-        personaTraits: z.array(z.string()).optional(),
-        humorLevel: z.number().optional(),
-        energyLevel: z.number().optional(),
-        formality: z.number().optional(),
-        identityPrompt: z.string().optional(),
-        negativePrompt: z.string().optional(),
-        voiceId: z.string().optional(),
-        voiceName: z.string().optional(),
-      },
-    },
-    async (args, extra) => toContent(await api(extra).post('/api/personas', args))
-  );
-
-  server.registerTool(
-    'persona_list',
-    {
-      title: 'List AI Presenter personas',
-      description: 'List non-archived AI Presenter personas for the active org.',
-      inputSchema: {},
-    },
-    async (_args, extra) => toContent(await api(extra).get('/api/personas'))
-  );
-
-  server.registerTool(
-    'persona_status',
-    {
-      title: 'AI Presenter persona status',
-      description: 'Fetch one AI Presenter persona by id.',
-      inputSchema: {
-        personaId: z.string(),
-      },
-    },
-    async ({ personaId }, extra) => toContent(await api(extra).get(`/api/personas/${encodeURIComponent(personaId)}`))
-  );
-
-  server.registerTool(
     'shorts_status',
     {
       title: 'AI Short draft status',
@@ -1257,13 +1710,17 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
         WRITING_STYLE_GUIDELINE,
       inputSchema: {
         segments: z.array(z.string().min(1).max(280)).min(1).max(24),
-        schedule_at: z.string().optional().describe('Future ISO datetime; omit for next tick'),
+        schedule_at: z
+          .string()
+          .regex(/\d{2}:\d{2}.*(?:Z|[+-]\d{2}(?::?\d{2})?)$/i, TZ_MESSAGE)
+          .optional()
+          .describe('Future ISO 8601 datetime with Z or an offset such as +02:00; omit for next tick'),
         brand: z
           .string()
           .max(60)
           .optional()
           .describe(
-            'Brand/niche attribution tag for per-play engagement rollups (auto-registers) — NOT the AI BrandVoice writing-style profile'
+            'Brand/niche attribution tag for per-play engagement rollups (auto-registers). NOT the AI BrandVoice writing-style profile'
           ),
       },
     },
@@ -1284,7 +1741,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
     {
       title: 'List brand/niche profiles',
       description:
-        'List the org\'s brand/niche profiles with post counts. A "brand" attributes posts to a play (e.g. "emplaw-watchdog" vs "tm-monitor") so engagement rolls up per play. Brands auto-register the first time a brand tag is used on schedule_post, publish_thread or create_digest_drafts — no explicit create step. TERMINOLOGY: this "brand" is a per-post niche/play tag, unrelated to BrandVoice (the org\'s single AI writing-style profile derived from recent posts, used to guide AI content generation) — an org has many brands but one BrandVoice.',
+        'List the org\'s brand/niche profiles with post counts. A "brand" attributes posts to a play (e.g. "emplaw-watchdog" vs "tm-monitor") so engagement rolls up per play. Brands auto-register the first time a brand tag is used on schedule_post, publish_thread or create_digest_drafts, no explicit create step. TERMINOLOGY: this "brand" is a per-post niche/play tag, unrelated to BrandVoice (the org\'s single AI writing-style profile derived from recent posts, used to guide AI content generation), an org has many brands but one BrandVoice.',
       inputSchema: {},
     },
     async (_args, extra) => toContent(await api(extra).get('/api/brands'))
@@ -1309,7 +1766,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
     {
       title: 'Per-post engagement metrics',
       description:
-        'Per-post engagement metrics (impressions, likes, comments/replies, shares, saves, views, clicks, engagementRate) for one or more post ids. Metrics arrive via a periodic platform sync, so very recent posts may be empty until the next cycle. Use get_engagement_summary for the org-wide aggregate.',
+        'Per-post engagement metrics (impressions, likes, comments/replies, shares, saves, views, clicks, engagementRate) for one or more post ids, one row per account: a post sent to two accounts of one network returns two rows for that network, each with postTargetId, integrationId, accountName, platformPostId and url. Metrics arrive via a periodic platform sync, so very recent posts may be empty until the next cycle. Use get_engagement_summary for the org-wide aggregate.',
       inputSchema: {
         post_ids: z.array(z.string()).min(1).max(20).describe('TimeToPost post ids'),
       },
@@ -1339,7 +1796,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
         'Generate a "click to authorize GitHub" link for Build-in-Public Autopilot (Pro feature: ' +
         'merged PRs / pushes on a watched branch become shipped-feature post drafts the user ' +
         'approves before anything publishes). SIDE-EFFECT-FREE: this tool only mints a short-lived ' +
-        'signed authorization URL — it never connects, changes or activates anything, and the ' +
+        'signed authorization URL, it never connects, changes or activates anything, and the ' +
         'agent must NOT treat it as having connected a repo. Returns { authUrl, expiresAt, ' +
         'instructions }: relay authUrl to the human ("authorize here: <url>") and tell them the ' +
         'link expires (~10 minutes; call this tool again for a fresh one). The connection only ' +
@@ -1364,17 +1821,32 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
         'githubLogin, connectedAt, mode (APPROVE = human approves every draft, the default; AUTO = ' +
         'drafts post unattended), enabled, dailyLimit, postMode ("per-pr" or "digest"), ' +
         'digestFrequency, digestDayOfWeek, digestHourUtc, maxPostsPerWeek, nextDigestAt, ' +
-        'lastDigestAt, pendingDigestCount, defaultBranch, repos: [{ fullName, branch ' +
-        '(the watched branch after per-repo overrides), webhookRegistered, isWebhookActive, ' +
-        'lastWebhookAt }], lastDraft (the most recent GitHub-event tweet draft: repo, title, ' +
-        'status, tweetDraft, createdAt) }. Use it to answer "is build-in-public set up?", to ' +
-        'verify a connect link the user was given actually got completed, or to see the latest ' +
-        'draft. Never mutates anything. Drafts awaiting review also appear in list_approvals ' +
-        "under source 'build-in-public'.",
-      inputSchema: {},
+        'lastDigestAt, pendingDigestCount, defaultBranch, repos: [{ fullName, branch, webhookRegistered, ' +
+        'isWebhookActive, lastWebhookAt, route: { routed, kind ("accounts" | "collection" | null), targets ' +
+        '[{ id, platform, name }], collectionName, cadence, approval, sources, ignoreBots, ignoreChores, ' +
+        'voice, linkUrl, nextPostAt, lastPostAt, pendingChanges, lastDraft } }], lastDraft (the most recent ' +
+        'GitHub-event draft) }. A repo with route.routed false still follows the org-wide settings. ' +
+        'Pass targets:true to also get the accounts and collections a repo can be routed to ' +
+        '({ accounts: [{ id, platform, name, collectionId }], collections: [{ id, name, accountCount }] }). ' +
+        'Pass previewRepo ("owner/name") to get a sample post written for that repo\'s route ' +
+        '({ preview: { basedOn, drafts: [{ platform, accounts, text }] } }, or { preview: { error } } for a repo with no destination); nothing is saved or posted. ' +
+        'Never mutates anything. Drafts awaiting review also appear in list_approvals.',
+      inputSchema: {
+        targets: z.boolean().optional().describe('Also return the accounts and collections a repo can post to.'),
+        previewRepo: z.string().optional().describe('A connected repo ("owner/name") to write a sample post for. Saves nothing.'),
+      },
     },
-    async (_args, extra) =>
-      toContent(await api(extra).get('/api/build-in-public/github/status'))
+    async (args, extra) => {
+      const status = await api(extra).get('/api/build-in-public/github/status');
+      if (!status.ok) return toContent(status);
+      const out: Record<string, unknown> = { ...(status.data as Record<string, unknown>) };
+      if (args.targets) out.targets = (await api(extra).get('/api/build-in-public/targets')).data;
+      if (args.previewRepo) {
+        const prev = await api(extra).post('/api/build-in-public/repos/preview', { repo: args.previewRepo });
+        out.preview = prev.ok ? (prev.data as { preview?: unknown }).preview ?? null : prev.data;
+      }
+      return toContent({ ...status, data: out });
+    }
   );
 
   // --- AutoSEO (AUTOSEO-14 / TIM-97) ------------------------------------
@@ -1387,37 +1859,14 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
     {
       title: 'Connect a site to AutoSEO (start here)',
       description:
-        'START HERE for AutoSEO on a new site. Connects ONE of the four connector kinds (intrusion ' +
-        'ladder, least intrusive first) and returns { id, kind, publicToken, capabilities }. ' +
-        'WHICH KIND + WHICH FIELDS: kind "hosted" is the ZERO-SETUP DEFAULT — needs ONLY name; ' +
-        'TimeToPost hosts AND SSR-renders the blog itself (full SEO: JSON-LD, sitemap, robots ' +
-        'AI-crawler allow-list) and the response includes hostedUrl ("your blog is live at ..."); ' +
-        'nothing to install, works for ANY site — pick it when unsure. kind "wp_rest" connects a ' +
-        'WordPress site over its own REST API — needs url (the WP site), username, and appPassword ' +
-        '(created in WP Admin → Users → Profile → Application Passwords); no plugin, no code; connect ' +
-        'runs the REAL capability probe, so a bad credential fails right here with the exact reason. ' +
-        'kind "git_pr" commits article files (Markdown/MDX + frontmatter) to a GitHub repo and the ' +
-        "user's own CI deploys them — needs token (a fine-grained PAT or GitHub App installation " +
-        'token with contents:write) and repo ("owner/name"), plus optional branch, contentDir, and ' +
-        'mode ("pr" opens a reviewable pull request per article, the default; "direct" commits ' +
-        'straight to the branch); connect verifies write access and auto-detects the SSG + content ' +
-        'convention (returned as capabilities.detected — confirm contentDir with the user if ssg is ' +
-        '"unknown"). kind "webhook" is the most-control path for ANY stack (Next.js, Rails, PHP, a ' +
-        'serverless function): TimeToPost POSTs signed article payloads to endpointUrl, authenticated ' +
-        'with an HMAC signingSecret — pass one or omit it to have the backend generate it; then call ' +
-        "autoseo_integration_kit, install the /autoseo-publish endpoint into the user's codebase, and " +
-        'confirm with autoseo_verify_site. After ANY kind: autoseo_configure → autoseo_propose_topics ' +
-        '/ autoseo_generate_post. name is a human label shown in the TimeToPost dashboard. ' +
-        'capabilities updates each time autoseo_verify_site re-probes the site; publicToken is only ' +
-        'needed for autoseo_integration_kit\'s renderMode "ssr-hosted" (set it as that site\'s ' +
-        'AUTOSEO_PUBLIC_TOKEN env var).',
+        "START HERE for AutoSEO on a new site. Connects ONE of four connector kinds (least intrusive first) and returns { id, kind, publicToken, capabilities } (plus hostedUrl for \"hosted\"). Pick the kind: \"hosted\" is the ZERO-SETUP DEFAULT and needs only name; TimeToPost hosts and server-renders the blog (JSON-LD, sitemap, robots AI-crawler allow-list), nothing to install, works for ANY site, pick it when unsure. \"wp_rest\" connects WordPress over its REST API (no plugin); connect runs the real capability probe, so a bad credential fails here with the exact reason. \"git_pr\" commits Markdown/MDX articles to a GitHub repo for the user's own CI to deploy (a pull request per article by default); connect verifies write access and auto-detects the site generator, returned as capabilities.detected (confirm contentDir with the user if ssg is \"unknown\"). \"webhook\" is the most-control path for any stack: TimeToPost POSTs HMAC-signed payloads to your endpoint; then call autoseo_integration_kit, install the /autoseo-publish endpoint in the user's codebase, and confirm with autoseo_verify_site. Required fields per kind are on the matching inputs. After ANY kind: autoseo_configure, then autoseo_propose_topics or autoseo_generate_post. capabilities refreshes on every autoseo_verify_site; publicToken is only needed for autoseo_integration_kit renderMode \"ssr-hosted\" (set as AUTOSEO_PUBLIC_TOKEN).",
       inputSchema: {
         kind: z
           .enum(['hosted', 'webhook', 'wp_rest', 'git_pr'])
           .describe(
-            'Connector kind: "hosted" (zero-setup default — only name needed, we host the blog), ' +
-              '"wp_rest" (WordPress REST — url + username + appPassword), "git_pr" (GitHub repo — ' +
-              'token + repo, optional branch/contentDir/mode), "webhook" (signed receiving endpoint — ' +
+            'Connector kind: "hosted" (zero-setup default, only name needed, we host the blog), ' +
+              '"wp_rest" (WordPress REST, url + username + appPassword), "git_pr" (GitHub repo, ' +
+              'token + repo, optional branch/contentDir/mode), "webhook" (signed receiving endpoint, ' +
               'endpointUrl + optional signingSecret)'
           ),
         name: z.string().min(1).describe('Human-readable label for this site, shown in the dashboard'),
@@ -1463,7 +1912,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
         mode: z
           .enum(['pr', 'direct'])
           .optional()
-          .describe('git_pr: "pr" (default) opens a pull request per article — a git-native approval gate; "direct" commits straight to the branch'),
+          .describe('git_pr: "pr" (default) opens a pull request per article, a git-native approval gate; "direct" commits straight to the branch'),
       },
     },
     async (
@@ -1493,23 +1942,23 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
     {
       title: 'Get the AI-integration kit (AI installs it)',
       description:
-        'The "AI installs it" tool — installs a FULLY WORKING, appears-live blog end-to-end. Fetch the ' +
+        'The "AI installs it" tool, installs a FULLY WORKING, appears-live blog end-to-end. Fetch the ' +
         'AutoSEO integration kit: the receiving-endpoint contract (request/response shape and the HMAC ' +
         'signature-verification algorithm), ready-to-adapt code template(s) for the given stack, and ' +
         'plain-English install instructions. Call this right after autoseo_connect_site with kind ' +
         '"webhook": read the returned files, adapt them to the user\'s real codebase (their framework, ' +
         'language and folder conventions), write them yourself, and tell the user to deploy. Pass ' +
         'renderMode to control whether the blog appears LIVE or needs a rebuild: "ssr-db" (default, ' +
-        'recommended) writes to the site\'s own database and SSR-renders from it on every request — new ' +
-        'posts appear immediately, no rebuild; "ssr-hosted" is the fastest install (zero database — the ' +
+        'recommended) writes to the site\'s own database and SSR-renders from it on every request, new ' +
+        'posts appear immediately, no rebuild; "ssr-hosted" is the fastest install (zero database, the ' +
         'article stays hosted at TimeToPost and the site only adds an SSR route that fetches it live); ' +
-        '"static-mdx" is the legacy MDX-file mode — NOT live, only appears after the site\'s next ' +
+        '"static-mdx" is the legacy MDX-file mode. NOT live, only appears after the site\'s next ' +
         'build/deploy, prefer one of the other two unless the site already has an MDX pipeline. Pass ' +
         'stack (e.g. "nextjs", "express", "rails", "django", "php", "static") when you know the target ' +
         "site's framework to get a matching template (Next.js/Express get full write + SSR render " +
         'templates for ssr-db/ssr-hosted); omit it for the generic HTTP contract plus a Node/Express ' +
-        'reference implementation and stack-agnostic SSR guidance. Not needed for kind "wp_rest" sites ' +
-        '— those have nothing to install. Follow up with autoseo_verify_site once deployed.',
+        'reference implementation and stack-agnostic SSR guidance. Not needed for kind "wp_rest" sites, ' +
+        'those have nothing to install. Follow up with autoseo_verify_site once deployed.',
       inputSchema: {
         kind: z
           .enum(['webhook', 'wp_rest'])
@@ -1525,15 +1974,20 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
           .describe(
             '"ssr-db" (default, recommended): SSR from the site\'s own DB, appears live. "ssr-hosted": ' +
               'zero DB, fastest install, appears live by fetching from TimeToPost\'s public read API. ' +
-              '"static-mdx": legacy, writes an MDX file — NOT live until the next rebuild/deploy.'
+              '"static-mdx": legacy, writes an MDX file. NOT live until the next rebuild/deploy.'
           ),
+        siteId: z
+          .string()
+          .optional()
+          .describe('Site id. When set, snippet links and routes use that site\'s blog base path instead of /blog.'),
       },
     },
-    async ({ kind, stack, renderMode }, extra) => {
+    async ({ kind, stack, renderMode, siteId }, extra) => {
       const params = new URLSearchParams();
       if (kind) params.set('kind', kind);
       if (stack) params.set('stack', stack);
       if (renderMode) params.set('renderMode', renderMode);
+      if (siteId) params.set('siteId', siteId);
       const qs = params.toString();
       return toContent(await api(extra).get(`/api/autoseo/integration-kit${qs ? `?${qs}` : ''}`));
     }
@@ -1547,7 +2001,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
         'Re-run the capability probe for a connected site (must belong to the active org). Call this ' +
         'after the AI has installed and deployed the /autoseo-publish endpoint from ' +
         'autoseo_integration_kit, to confirm it responds correctly to a signed test request before ' +
-        'calling autoseo_configure or autoseo_generate_post — generating content against an unverified ' +
+        'calling autoseo_configure or autoseo_generate_post, generating content against an unverified ' +
         'endpoint will fail at publish time. It also verifies wp_rest and git_pr connections. For webhook ' +
         'sites, a 404 or 405 usually means the endpoint is not deployed yet; re-call after deploying. Also ' +
         'useful to re-check a site after the user rotates its signing secret or migrates infrastructure. ' +
@@ -1582,16 +2036,21 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
         'Set the standing AutoSEO configuration for a connected site: approved topics/content pillars, ' +
         'publish cadence, backlink targets to weave into generated posts as outbound links, an image ' +
         'style for generated art, the approval mode, and the blog->social repurpose setting. approvalMode ' +
-        '"draft" (recommended, default) routes every generated post into the pending-approval queue for a ' +
-        'human to review before anything publishes; only pass "auto" when the user has explicitly opted ' +
-        'into unattended publishing. socialRepurpose: when a blog post on this site publishes, auto-draft ' +
-        'social announcements (twitter/linkedin) for the human to review and approve — like everything ' +
-        'else, this NEVER auto-posts. It is OFF BY DEFAULT: pass { enabled: true } only when the user has ' +
+        '"draft" (default) routes every generated post into the pending-approval queue; "auto" publishes ' +
+        'every article that passes the automated checks on cadence with no human click (needs a publish-capable ' +
+        'token; a draft-only token gets 403). The response echoes `effective.approvalMode` (what the runner ' +
+        'will really do) and a `notice` if a clamp overrode the request. To flip many sites at once use ' +
+        'autoseo_set_approval_mode. socialRepurpose: when a blog post on this site publishes, auto-draft ' +
+        'social announcements (twitter/linkedin) that wait for approval unless autoPublish is true with pinned ' +
+        'accountIds (autoPublish true also needs a publish-capable token). It is OFF BY DEFAULT: pass { enabled: true } only when the user has ' +
         'explicitly asked for blog posts to generate social announcements, optionally narrowing platforms ' +
         'to just one (default both once enabled). publicBaseUrl is the reader-facing article base ' +
-        '(e.g. "https://imperio-app.com/blog") for ANY connector — canonical URL and JSON-LD use it, and ' +
+        '(e.g. "https://imperio-app.com/blog") for ANY connector, canonical URL and JSON-LD use it, and ' +
         'git_pr social announcements need it so they never link a GitHub PR. Webhook write endpoints ' +
-        '(/autoseo-publish) must never be used as publicBaseUrl. publisherName/publisherUrl/authorName/' +
+        '(/autoseo-publish) must never be used as publicBaseUrl. blogBasePath is where articles live: a ' +
+        'path such as /blog or /resources/guides, or a full https URL such as https://blog.example.com. ' +
+        'Omit it to leave the current value; pass null or "" to use the default /blog. ' +
+        'publisherName/publisherUrl/authorName/' +
         'authorType set JSON-LD identity (default: workspace name as Organization). Call this after autoseo_verify_site confirms the site is ' +
         'live, and ideally after autoseo_propose_topics so topics/pillars reflect an approved plan rather ' +
         'than a guess.',
@@ -1608,7 +2067,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
         cadence: z
           .enum(['weekly', '2x_week', '3x_week'])
           .optional()
-          .describe('Publish cadence; capped at 3x/week — a volume spike on a quiet domain is itself a spam signal'),
+          .describe('Publish cadence; capped at 3x/week, a volume spike on a quiet domain is itself a spam signal'),
         backlinkTargets: z
           .array(
             z.object({
@@ -1625,7 +2084,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
         approvalMode: z
           .enum(['draft', 'auto'])
           .optional()
-          .describe('"draft" (default, recommended) queues posts for human approval; "auto" publishes unattended — only with explicit user opt-in'),
+          .describe('"draft" (default) queues articles for approval; "auto" publishes articles that pass the automated checks with no approval (publish-capable token required)'),
         editorialReview: z
           .object({
             enabled: z
@@ -1665,7 +2124,28 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
           .describe(
             'Blog->social repurpose setting: whenever an article on this site publishes, auto-draft ' +
               'social announcements (still human-approved, never auto-posted) to the given platforms. ' +
-              'Defaults to off/disabled when never set — omit entirely to leave the current setting unchanged.'
+              'Defaults to off/disabled when never set, omit entirely to leave the current setting unchanged.'
+          ),
+        questionMining: z
+          .object({
+            enabled: z.boolean().optional().describe('Default false. Set true only when the user wants weekly question mining.'),
+            autoAppend: z.number().int().min(1).max(5).optional().describe('New questions appended per run (default 3, max 5).'),
+            country: z.string().optional().describe('Two-letter market for search data (default us).'),
+            language: z.string().optional().describe('Search language code (default en).'),
+          })
+          .optional()
+          .describe(
+            "Opt-in question mining for this site. When enabled, at most once a week the engine pulls the real questions people ask (Google People Also Ask, related searches, public forum threads, and this site's own Search Console queries), checks measured volume, drops anything the site already covers, and appends the top autoAppend new questions to the topic list. Articles still follow the site approval mode; paused sites are skipped. OFF BY DEFAULT. Omit to leave the current setting unchanged."
+          ),
+        factCheck: z
+          .object({
+            requireFirstParty: z.boolean().optional().describe('Default true. false = do not hold topics lacking first-party material.'),
+            minPrimarySources: z.number().int().min(0).max(10).optional().describe('Default 2. Distinct external source origins the reviewer must have fetched; lower it (e.g. 1) for niches with few authoritative sources.'),
+            groundingFallback: z.boolean().optional().describe('Default true. When no first-party or site material matches a topic, write it from verified external sources. false = hold such topics instead (reason shown on the site).'),
+          })
+          .optional()
+          .describe(
+            'Fact-check and originality gate. requireFirstParty (default true) grounds each topic in first-party material from the owner, same-origin reference pages, or passages harvested automatically from the pages of the site itself; when none match, groundingFallback (default true) writes the topic from verified external sources (at least minPrimarySources of them) instead of skipping it. requireFirstParty=false turns the gate off (the other editorial checks still apply). Any hold is reported as lastGenerationHold on autoseo_list_sites.'
           ),
         publicBaseUrl: z
           .string()
@@ -1674,6 +2154,13 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
           .describe(
             'Reader-facing article base URL (e.g. "https://imperio-app.com/blog") for canonical + JSON-LD ' +
               'on every connector, and for git_pr social-repurpose links. Never the webhook write URL.'
+          ),
+        blogBasePath: z
+          .string()
+          .nullable()
+          .optional()
+          .describe(
+            'Where articles live. A path like /blog or /resources/guides, or a full URL like https://blog.example.com. Null or empty uses /blog. Omit to leave unchanged.'
           ),
         publisherName: z
           .string()
@@ -1698,12 +2185,19 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
           .optional()
           .describe(
             'Do not generate or publish AutoSEO articles for this site before this ISO date/datetime ' +
-              '(e.g. "2027-01-05"). Pass null to clear. While paused, generate calls return 409 site_paused.'
+              '(e.g. "2027-01-05"). Pass null to clear. While paused, generate calls return 409 site_paused. ' +
+              'Always send pauseReason with it.'
           ),
+        pauseReason: z
+          .string()
+          .max(300)
+          .nullable()
+          .optional()
+          .describe('Why the site is paused, in plain words. Shown to the operator in the daily AutoSEO check.'),
       },
     },
     async (
-      { siteId, topics, pillars, cadence, backlinkTargets, imageStyle, approvalMode, editorialReview, socialRepurpose, publicBaseUrl, publisherName, publisherUrl, authorName, authorType, pausedUntil },
+      { siteId, topics, pillars, cadence, backlinkTargets, imageStyle, approvalMode, editorialReview, socialRepurpose, questionMining, factCheck, publicBaseUrl, blogBasePath, publisherName, publisherUrl, authorName, authorType, pausedUntil, pauseReason },
       extra
     ) => {
       return toContent(
@@ -1717,12 +2211,16 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
           approvalMode,
           editorialReview,
           socialRepurpose,
+          questionMining,
+          factCheck,
           publicBaseUrl,
+          blogBasePath,
           publisherName,
           publisherUrl,
           authorName,
           authorType,
           pausedUntil,
+          pauseReason,
         })
       );
     }
@@ -1733,19 +2231,19 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
     {
       title: 'One-click AutoSEO onboarding (auto-configure)',
       description:
-        'ONE-CLICK AutoSEO onboarding — "auto do the thing". For a connected site (siteId from ' +
+        'ONE-CLICK AutoSEO onboarding, "auto do the thing". For a connected site (siteId from ' +
         'autoseo_connect_site / autoseo_list_sites), this single call replaces the manual ' +
         'autoseo_propose_topics → autoseo_configure sequence: it (a) runs the topic-proposal engine to ' +
         'derive question-shaped topics/pillars for the site, (b) saves them into the site config with ' +
-        'safe defaults for anything the user has not already set — weekly cadence, "illustration" ' +
+        'safe defaults for anything the user has not already set, weekly cadence, "illustration" ' +
         'image style, and approvalMode "draft" (the human approval gate; auto-configure NEVER opts a ' +
-        'user into unattended publishing) — and (c) if generateFirst is true, also queues the first ' +
+        'user into unattended publishing), and (c) if generateFirst is true, also queues the first ' +
         'article on the top proposed topic as a PENDING draft awaiting human approval (counts against ' +
         'the plan\'s monthly article quota; omit it to configure without generating). Existing ' +
         'deliberate settings are preserved: user-typed pillars stay first with proposed topics appended ' +
         '(deduped), and an existing cadence/imageStyle/approvalMode is never overwritten. Returns ' +
         '{ config, proposedTopics (question + rationale, relay these to the user), firstPost? ' +
-        '({ status: "queued", draftId } on success — approve it with approve_draft after the human ' +
+        '({ status: "queued", draftId } on success, approve it with approve_draft after the human ' +
         'reviews it) }. Prefer this right after autoseo_connect_site when the user just wants it set ' +
         'up; use autoseo_propose_topics + autoseo_configure instead when they want to hand-pick topics.',
       inputSchema: {
@@ -1772,8 +2270,9 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
       title: 'Propose topics for a site',
       description:
         'Use the connected site name and configured pillars to brainstorm AI-estimated, question-shaped topics ' +
-        'with rationale (search intent and AI-citation angle). This does NOT crawl the site, inspect existing ' +
-        'pages, or use measured search data. Call after ' +
+        'with rationale (search intent and AI-citation angle). This does NOT crawl the site or inspect existing ' +
+        'pages. Questions already mined for the site (autoseo_mine_questions) come first, labelled with ' +
+        'their source and measured volume; the rest are AI-estimated, not measured search data. Call after ' +
         'autoseo_connect_site and autoseo_verify_site, and before autoseo_configure, so the user ' +
         'approves a concrete topic list instead of a blind cadence. Relay the returned proposals to the ' +
         "user for approval, then pass the approved subset into autoseo_configure's topics.",
@@ -1786,16 +2285,72 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
   );
 
   server.registerTool(
+    'autoseo_mine_questions',
+    {
+      title: 'Mine real questions for a site',
+      description:
+        'Mine the REAL questions people ask for a connected site and rank them. Sources: Google People Also Ask ' +
+        'boxes, related searches, public forum threads (reddit, quora, stack exchange and community forums, with ' +
+        'the thread url as evidence) and, when Search Console is connected, queries the site already appears for ' +
+        'but ranks beyond position 8 on with no article. Each question is checked for measured monthly volume and ' +
+        'difficulty, near-duplicates are merged, anything the site already covers is dropped, and the list is ' +
+        'ranked by volume x (1 - difficulty) with a bonus for Search Console and forum demand. Results are saved ' +
+        'as a keyword set (usable with keyword_add_to_plan). Pass addToPlan to append the top N new questions to ' +
+        'the site topic list; articles still go through the normal approval gate. Paid provider calls are capped ' +
+        '(a few seed queries per run, one volume lookup) and a site can be mined once an hour. Prefer this over ' +
+        'autoseo_propose_topics when you want measured demand rather than an estimate.',
+      inputSchema: {
+        siteId: z.string().describe('Site id from autoseo_connect_site / autoseo_list_sites'),
+        seeds: z.array(z.string()).max(10).optional().describe("Optional seed queries to expand. Default: the site's own topics."),
+        country: z.string().optional().describe('Two-letter market for search data, default us.'),
+        language: z.string().optional().describe('Search language code, default en.'),
+        addToPlan: z
+          .number()
+          .int()
+          .min(0)
+          .max(10)
+          .optional()
+          .describe('Append the top N new questions to the site topic list. 0 or omitted = review only.'),
+      },
+    },
+    async ({ siteId, seeds, country, language, addToPlan }, extra) =>
+      toContent(await api(extra).post('/api/autoseo/mine-questions', { siteId, seeds, country, language, addToPlan }))
+  );
+
+  server.registerTool(
+    'autoseo_rising_phrases',
+    {
+      title: 'Rising search phrases for a site',
+      description:
+        'List search phrases in a connected site\'s niche that are new or growing fast while the results are still open, so the site can '+
+      'publish before larger sites arrive. Each phrase has a 0-100 score from growth, measured volume, how weak the results are and fit with the site, '+
+      'plus its sources (Search Console, Google Trends, mined questions). Returns the stored weekly list. Pass refresh true to run it now, at most once a day per site. '+
+      'Rows are saved in a keyword set: pass keywordSetId and keywordId to keyword_add_to_plan to plan one, or call autoseo_generate_post with the phrase as topic.',
+      inputSchema: {
+        siteId: z.string().describe('Site id from autoseo_connect_site / autoseo_list_sites'),
+        refresh: z.boolean().optional().describe('Run a fresh scan now (once a day per site). Default false returns the stored list.'),
+        seeds: z.array(z.string()).max(5).optional().describe("Optional seed phrases for a refresh. Default: the site's own topics."),
+      },
+    },
+    async ({ siteId, refresh, seeds }, extra) =>
+      toContent(
+        refresh
+          ? await api(extra).post('/api/autoseo/rising-phrases/refresh', { siteId, seeds })
+          : await api(extra).get(`/api/autoseo/rising-phrases?siteId=${encodeURIComponent(siteId)}`)
+      )
+  );
+
+  server.registerTool(
     'autoseo_generate_post',
     {
       title: 'Generate one AutoSEO blog post',
       description:
         'Generate one AI-drafted, answer-shaped blog post for a topic on a connected site and land it ' +
-        'as a draft awaiting approval (or a future schedule) — this never auto-publishes on its own. ' +
+        'as a draft awaiting approval (or a future schedule), this never auto-publishes on its own. ' +
         'schedule is an optional future ISO datetime; omit it to leave the post as an unscheduled draft. ' +
         "Runs the platform's dedup/uniqueness/quality gates before returning and includes jsonldValid " +
         'in the response, reporting whether the generated Article/FAQPage structured data parses ' +
-        'cleanly — that\'s what makes a post eligible for AI-answer-engine citation. Source topic from ' +
+        'cleanly, that\'s what makes a post eligible for AI-answer-engine citation. Source topic from ' +
         'autoseo_propose_topics rather than guessing one. ' +
         WRITING_STYLE_GUIDELINE,
       inputSchema: {
@@ -1809,6 +2364,43 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
   );
 
   // ── Keyword research ─────────────────────────────────────────────────────
+
+  server.registerTool(
+    'autoseo_import_article',
+    {
+      title: 'Import one finished article',
+      description:
+        'Import ONE finished, already-reviewed article and schedule it on a connected site at publishAt. ' +
+        'Skips AI generation and the AI editorial review (the content is treated as pre-reviewed, stored with source "import"). ' +
+        "The scheduler delivers it through the site's existing publish connection at publishAt like any generated article, " +
+        'and the weekly cadence cap does not hold it. Deduped per site by slug: re-sending a live slug returns status "duplicate" ' +
+        'and changes nothing, so retries are safe. Counts nothing against the generation quota. Use list_articles with ' +
+        'source "import" and status "scheduled" to inspect the queue.',
+      inputSchema: {
+        siteId: z.string().describe('Site id from autoseo_connect_site / autoseo_list_sites'),
+        ...importArticleShape,
+      },
+    },
+    async (args, extra) => toContent(await api(extra).post('/api/autoseo/import', args))
+  );
+
+  server.registerTool(
+    'autoseo_import_batch',
+    {
+      title: 'Import up to 50 finished articles',
+      description:
+        'Import up to 50 finished, already-reviewed articles for one site in a single call; same behavior as ' +
+        'autoseo_import_article for each item (skips AI generation and AI review, scheduled at each publishAt, ' +
+        'no cadence cap, deduped by slug). One bad item never blocks the others: the response has a per-item result ' +
+        '(scheduled, duplicate or rejected with reasons) and a summary. Safe to re-run the whole batch. ' +
+        'Keep the request under about 8 MB of Markdown; send large libraries in several batches.',
+      inputSchema: {
+        siteId: z.string().describe('Site id from autoseo_connect_site / autoseo_list_sites'),
+        articles: z.array(z.object(importArticleShape)).min(1).max(50),
+      },
+    },
+    async ({ siteId, articles }, extra) => toContent(await api(extra).post('/api/autoseo/import-batch', { siteId, articles }))
+  );
 
   server.registerTool(
     'keyword_research',
@@ -1870,11 +2462,11 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
       description:
         'Turn RAW MATERIAL into platform-native post drafts. Give it one or more URLs, pasted text, or both, and ' +
         'TimeToPost fetches + extracts them, brings out the claims (every claim must be backed by a verbatim quote ' +
-        'from the source — unquotable claims are deterministically dropped, so it will not invent facts), plans ' +
+        'from the source, unquotable claims are deterministically dropped, so it will not invent facts), plans ' +
         'genuinely DIFFERENT angles across platforms (an X thread and a LinkedIn post never carry the same claims), ' +
         'drafts each one in a real native format, and runs length/groundedness/originality gates. The drafts land ' +
-        'PENDING in the human approval queue — this NEVER publishes and never schedules on its own. Returns 202 ' +
-        'with an ingestId: poll get_source_status until READY, EMPTY (the page had too little text — ask the user ' +
+        'PENDING in the human approval queue, this NEVER publishes and never schedules on its own. Returns 202 ' +
+        'with an ingestId: poll get_source_status until READY, EMPTY (the page had too little text, ask the user ' +
         'to paste the article text and call again with `text`) or FAILED. Only CONNECTED platforms are drafted for. ' +
         WRITING_STYLE_GUIDELINE,
       inputSchema: {
@@ -1901,7 +2493,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
         'PLANNING → DRAFTING → READY, or EMPTY/FAILED), the evidence-backed brief, the angle plan, the per-item ' +
         'extraction result ("thin" = that page had under 200 words of real text and was excluded rather than ' +
         'hallucinated from), and the PENDING drafts it produced. A draft with needsFactCheck=true could not be fully ' +
-        'verified against the source — tell the human before they approve it.',
+        'verified against the source, tell the human before they approve it.',
       inputSchema: {
         ingestId: z.string().describe('Ingest id returned by create_posts_from_source'),
       },
@@ -1927,12 +2519,18 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
     {
       title: 'Create Instagram DM funnel draft',
       description:
-        'Create an INACTIVE Instagram comment-to-DM funnel for one already-published post. The funnel matches normalized whole keywords/phrases, waits 30-120 seconds, then sends one official Private Reply containing exactly one rendered {{link}}; publicReplyTemplate is optional and OFF when omitted. This tool can only draft the funnel and cannot activate it. A signed-in human must review and activate it in the dashboard. Selling: set promoCode (an ACTIVE Stripe promotion code, e.g. TIMETOPOST30) and the DM link carries ?promo= so checkout pre-applies it; utm_source=instagram, utm_medium=dm, utm_campaign (utmCampaign or the funnel name) and utm_content (first keyword) are added automatically unless already on leadUrl. trackClicks (default true) sends a click-tracked short link so list_dm_funnels reports hits -> sent -> clicks; signups and paid conversions show in analytics under the same utm_campaign. Keyword matching ignores case, width and apostrophes (IT\'S TIME TO POST = its time to post), and variants that collapse are deduplicated. For two offers on one post (GUIDE -> guide, IT\'S TIME TO POST -> discount) create two funnels with different keywords.',
+        'Create an Instagram comment-to-DM funnel. scope "account" = keyword rule on EVERY post of the account (no postId; for "Comment PIANO and I\'ll DM you the link" on every video; paid plans; one live rule per keyword per account; one DM per person per keyword). scope "post" = one published or scheduled post (postId required; while creating a post use schedule_post dmFunnel). matchMode "exact" (default for account) fires only when the whole comment is the keyword, ignoring case, punctuation, emoji and a leading @mention; "contains" (default for post) fires on the keyword as a whole word. A post funnel wins over an account rule on its post. Each match gets one official Private Reply with the rendered {{link}} within seconds; publicReplyTemplate is optional (off when omitted). ON by default (active:false saves it paused); switching on needs a publish-capable token, else it saves paused and dm_funnel_activate turns it on. promoCode (active Stripe promotion code) is added as ?promo= on the redirect. trackClicks (default true) sends a click-tracked go short link tagged by linkTags; list_dm_funnels reports hits, sent and clicks. trackClicks false sends leadUrl exactly (stats tracking "off", clicks null). Keywords ignore case, width and apostrophes; duplicates collapse.',
       inputSchema: {
         name: z.string().min(1).max(100),
         integrationId: z.string().describe('Instagram integration id from list_integrations'),
-        scope: z.literal('post').describe('M1 supports post scope only'),
-        postId: z.string().describe('Published Instagram post id from list_posts'),
+        scope: z
+          .enum(['post', 'account'])
+          .describe('"account" = keyword rule on every post of the Instagram account (postId not used); "post" = one post (postId required)'),
+        postId: z.string().optional().describe('Published or scheduled Instagram post id from list_posts. Required for scope "post"'),
+        matchMode: z
+          .enum(['exact', 'contains'])
+          .optional()
+          .describe('"exact" = the whole comment is the keyword (default for "account"); "contains" = keyword as a whole word (default for "post")'),
         keywords: z.array(z.string().min(1).max(64)).min(1).max(20),
         dmTemplate: z.string().describe('Private reply text with exactly one literal {{link}}'),
         leadUrl: z.string().url().describe('HTTPS destination substituted for {{link}}'),
@@ -1944,7 +2542,9 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
           .optional()
           .describe('Active Stripe promotion code appended as ?promo= so checkout pre-applies it'),
         utmCampaign: z.string().max(60).optional().describe('utm_campaign; defaults to the funnel name'),
-        trackClicks: z.boolean().optional().describe('Send a click-tracked short link (default true)'),
+        trackClicks: z.boolean().optional().describe('Track link clicks (default true). False sends leadUrl exactly as given: no redirect, no shortener, no added parameters'),
+        linkTags: dmLinkTagsInput,
+        active: z.boolean().optional().describe('false = save paused; default true (on)'),
       },
     },
     async (
@@ -1954,6 +2554,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
         scope,
         postId,
         keywords,
+        matchMode,
         dmTemplate,
         leadUrl,
         publicReplyTemplate,
@@ -1961,6 +2562,8 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
         promoCode,
         utmCampaign,
         trackClicks,
+        linkTags,
+        active,
       },
       extra
     ) =>
@@ -1969,8 +2572,9 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
           name,
           integrationId,
           scope,
-          postId,
+          postId: scope === 'account' ? undefined : postId,
           keywords,
+          matchMode,
           dmTemplate,
           leadUrl,
           publicReplyTemplate,
@@ -1978,6 +2582,8 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
           promoCode,
           utmCampaign,
           trackClicks,
+          linkTags,
+          active,
         })
       )
   );
@@ -1987,10 +2593,10 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
     {
       title: 'List Instagram DM funnels',
       description:
-        "List this organization's post-scoped Instagram DM funnels, including Draft/Active state, account and post snapshots, keywords, today's reserved send usage, poll errors, and reconnect state. This is read-only; there is deliberately no MCP activation tool. Each funnel includes stats {hits, sent, clicks, uniqueClicks}, promoCode, utmCampaign and destinationUrl (lead URL + UTMs + promo).",
+        "List this organization's Instagram DM funnels (post funnels and account-wide keyword rules; scopeKey \"post\" or \"account\", matchMode \"exact\" or \"contains\"), including funnelStatus (live | waiting_for_publish | paused), account and post snapshots, keywords, today's reserved send usage, poll errors, and reconnect state. Read-only; switch a funnel on or off with dm_funnel_activate. Each funnel includes stats {hits, sent, clicks, uniqueClicks, tracking}, promoCode, utmCampaign, trackClicks and destinationUrl (the tracked short link when trackClicks is true; the exact leadUrl when trackClicks is false, with stats.tracking \"off\" and clicks null).",
       inputSchema: {
         integrationId: z.string().optional(),
-        scope: z.literal('post').optional(),
+        scope: z.enum(['post', 'account']).optional(),
         active: z.boolean().optional(),
         cursor: z.string().optional(),
         limit: z.number().int().min(1).max(100).optional(),
@@ -2034,9 +2640,413 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
       );
     }
   );
+  // ── Reach: summary, posts, hints, creators, inspiration and tests ──────────
+  // Same tools as the hosted endpoint (backend/src/mcp/reach-tools.ts). Thin proxies onto
+  // /api/analytics/*: org scoping, plan gate, capability checks and spend caps live there.
+  const reachRange = z.enum(['7d', '30d']).optional().describe('Window of published posts to read. Default 7d.');
+  const reachNetworks = z
+    .array(z.enum(['twitter', 'x', 'threads', 'bluesky', 'linkedin', 'facebook', 'mastodon']))
+    .max(3)
+    .optional()
+    .describe('Networks to write for, up to 3. Default ["twitter"]. Text networks only.');
+  const reachAccountIds = z
+    .array(z.string())
+    .optional()
+    .describe('Integration ids from list_integrations to post from. Needed when the workspace has more than one account on a chosen network.');
+  const reachVideoFields = {
+    hook: z.string().max(300).optional().describe('The line said or shown in the first 3 seconds (max 300 characters).'),
+    format: z.string().max(120).optional().describe('How the video is built, e.g. "talking head with screen recording" (max 120).'),
+    duration_seconds: z.number().int().min(1).max(36000).optional().describe('Length of the video in seconds.'),
+    cta: z.string().max(300).optional().describe('The call to action at the end (max 300).'),
+    why_it_works: z.string().max(1000).optional().describe('Why the post works, in one or two sentences (max 1000).'),
+  };
+  const reachView = async (extra: unknown, range: string | undefined, shape: (j: any) => unknown) => {
+    const r = await api(extra).get(`/api/analytics/reach?range=${range === '30d' ? '30d' : '7d'}`);
+    const j = r.data as any;
+    if (!r.ok || !j || j.locked) return toContent(r);
+    return toContent({ ...r, data: shape(j) });
+  };
+
+  server.registerTool(
+    'reach_summary',
+    {
+      title: 'Reach summary',
+      description:
+        "Reach overview for the active workspace: the views -> clicks -> landed -> signups -> paid funnel with its biggest drop, and one row per connected account (views, engagement rate, trend, sync errors, disconnected accounts). A funnel step is null when nothing measures it (never estimated). Use reach_list_posts for the posts and reach_hints for what to do next. On a plan without Reach the answer is {locked: true}.",
+      inputSchema: { range: reachRange },
+    },
+    async ({ range }, extra) =>
+      reachView(extra, range, (j) => ({
+        locked: false,
+        range: j.range,
+        generatedAt: j.generatedAt,
+        funnel: j.funnel,
+        funnelSource: j.funnelSource ?? null,
+        trackingSetUp: j.trackingSetUp,
+        accounts: j.accounts,
+        disconnected: j.disconnected,
+        truncated: j.truncated ?? false,
+      }))
+  );
+
+  server.registerTool(
+    'reach_list_posts',
+    {
+      title: 'Reach posts',
+      description:
+        "Published posts in the window, most viewed first, each with views per network, engagement rate and its own funnel (clicks, landed, signups, paid from tracked links; null when the post has no tracked link). `counting: true` means the post is younger than 48 hours and its numbers are still moving. On a plan without Reach the answer is {locked: true}.",
+      inputSchema: { range: reachRange, limit: z.number().int().min(1).max(50).optional().describe('How many posts. Default 20, at most 50.') },
+    },
+    async ({ range, limit }, extra) =>
+      reachView(extra, range, (j) => {
+        const posts = Array.isArray(j.videos) ? j.videos : [];
+        return { locked: false, range: j.range, total: posts.length, posts: posts.slice(0, limit ?? 20) };
+      })
+  );
+
+  server.registerTool(
+    'reach_get_post',
+    {
+      title: 'Reach post detail',
+      description:
+        "One published post in full: text, numbers per account (views, likes, comments, shares, saves, clicks), funnel totals, the latest tracked clicks with how far each visitor got, a boost link when the network has one, and honest notes about numbers a network does not share. On a plan without Reach the answer is {locked: true}.",
+      inputSchema: { post_id: z.string().min(1).describe('Post id from reach_list_posts or list_posts.') },
+    },
+    async ({ post_id }, extra) => toContent(await api(extra).get(`/api/analytics/reach/videos/${encodeURIComponent(post_id)}`))
+  );
+
+  server.registerTool(
+    'reach_hints',
+    {
+      title: 'Reach hints',
+      description:
+        "What to do next, from the workspace's own numbers: `best` (the post that beat its account's average, with a boost link for Meta or TikTok when one exists), `retire` (a post that underperformed and should not be reposted; `scheduledRepostIds` lists scheduled copies you can cancel with cancel_post) and `weakest` (the account that trails the others). Each is null when no post qualifies. On a plan without Reach the answer is {locked: true}.",
+      inputSchema: { range: reachRange },
+    },
+    async ({ range }, extra) => reachView(extra, range, (j) => ({ locked: false, range: j.range, best: j.best, retire: j.retire, weakest: j.weakest }))
+  );
+
+  server.registerTool(
+    'list_creators',
+    {
+      title: 'List creators you watch',
+      description:
+        "Creators you watch: the public YouTube channels and Instagram accounts this workspace follows. YouTube channels come with their 5 newest videos and public views, likes and comments (refreshed daily). Instagram accounts are kept without numbers or posts (`statsAvailable: false`), because Instagram shares none; use the Reel link with add_inspiration. Each has `network`. Good source of ideas: pass a video URL to add_inspiration. On a plan without Reach the answer is {locked: true}.",
+      inputSchema: {},
+    },
+    async (_args, extra) => toContent(await api(extra).get('/api/analytics/creators'))
+  );
+
+  server.registerTool(
+    'add_creator',
+    {
+      title: 'Add creator',
+      description:
+        "Start watching a public YouTube channel or Instagram account (up to 10 per workspace). A YouTube channel returns with its 5 newest videos. An Instagram account is stored without numbers or posts (`statsAvailable: false`).",
+      inputSchema: {
+        channel: z.string().min(1).max(300).describe('YouTube link or handle (https://www.youtube.com/@name), or an Instagram profile link (https://www.instagram.com/name/). With network instagram, @name also works.'),
+        network: z.enum(['youtube', 'instagram']).optional().describe('Optional. Detected from the link when omitted.'),
+      },
+    },
+    async ({ channel, network }, extra) => toContent(await api(extra).post('/api/analytics/creators', { input: channel, network }))
+  );
+
+  server.registerTool(
+    'remove_creator',
+    {
+      title: 'Remove creator',
+      description:
+        "Stop watching a creator. Its stored videos are deleted with it.",
+      inputSchema: { creator_id: z.string().min(1).describe('Creator id from list_creators.') },
+    },
+    async ({ creator_id }, extra) => toContent(await api(extra).delete(`/api/analytics/creators/${encodeURIComponent(creator_id)}`))
+  );
+
+  server.registerTool(
+    'list_inspiration',
+    {
+      title: 'List inspiration',
+      description:
+        "The workspace's saved inspiration posts (posts by other people, kept as a starting point), newest first: network, URL, author, text, public numbers when the network shares them, and how many tests each has. `needsText: true` means only the link is stored and the text must be pasted before a test. On a plan without Reach the answer is {locked: true}.",
+      inputSchema: {},
+    },
+    async (_args, extra) => toContent(await api(extra).get('/api/analytics/reach-lab/inspiration'))
+  );
+
+  server.registerTool(
+    'add_inspiration',
+    {
+      title: 'Add inspiration',
+      description:
+        "Save one post as inspiration from its URL. X posts are read through the workspace's connected X account (text, author, public numbers), or the public embed when no account is connected. Bluesky, YouTube and TikTok are read through their public endpoints. Instagram Reels and posts are read through Instagram's public embed (caption, author, cover image; no numbers). Threads, LinkedIn and other sites do not share post text: pass `text` with what the user copied. The pasted address itself is never opened by the server. Saving the same URL twice returns the existing item and updates the fields passed. For a video, fill hook (the line said in the first 3 seconds), format, duration_seconds, cta (call to action) and why_it_works after watching it. A hook is also saved to the hooks library (list_hooks).",
+      inputSchema: {
+        url: z.string().min(1).max(500).describe('Link to one post, e.g. https://x.com/name/status/1234567890.'),
+        text: z.string().max(5000).optional().describe('Text of the post as the user copied it.'),
+        author_handle: z.string().max(60).optional().describe('Author handle, when it is not part of the URL.'),
+        ...reachVideoFields,
+      },
+    },
+    async ({ url, text, author_handle, hook, format, duration_seconds, cta, why_it_works }, extra) =>
+      toContent(
+        await api(extra).post('/api/analytics/reach-lab/inspiration', {
+          url,
+          text,
+          authorHandle: author_handle,
+          hook,
+          format,
+          durationSec: duration_seconds,
+          cta,
+          whyItWorks: why_it_works,
+        })
+      )
+  );
+
+  server.registerTool(
+    'update_inspiration',
+    {
+      title: 'Update inspiration',
+      description:
+        "Change a saved inspiration post: its text, or the video fields (hook, format, duration_seconds, cta, why_it_works), or the author handle. Pass only what changes; fields not passed stay as they are. At least one field is needed. A new hook is added to the hooks library.",
+      inputSchema: {
+        inspiration_id: z.string().min(1).describe('Id from list_inspiration.'),
+        text: z.string().max(5000).optional().describe('New text of the post as the user copied it.'),
+        author_handle: z.string().max(60).optional().describe('Author handle.'),
+        ...reachVideoFields,
+      },
+    },
+    async ({ inspiration_id, text, author_handle, hook, format, duration_seconds, cta, why_it_works }, extra) =>
+      toContent(
+        await api(extra).patch(`/api/analytics/reach-lab/inspiration/${encodeURIComponent(inspiration_id)}`, {
+          text,
+          authorHandle: author_handle,
+          hook,
+          format,
+          durationSec: duration_seconds,
+          cta,
+          whyItWorks: why_it_works,
+        })
+      )
+  );
+
+  server.registerTool(
+    'list_hooks',
+    {
+      title: 'List hooks',
+      description:
+        "The workspace's hooks library: opening lines that worked, newest first (up to 300), each with its network, note and the saved post it came from. Pass some ids as hook_ids to create_test_from_url. On a plan without Reach the answer is {locked: true}.",
+      inputSchema: {},
+    },
+    async (_args, extra) => toContent(await api(extra).get('/api/analytics/reach-lab/hooks'))
+  );
+
+  server.registerTool(
+    'add_hook',
+    {
+      title: 'Add hook',
+      description:
+        "Save one opening line to the hooks library (3 to 300 characters, up to 300 hooks). Saving the same line twice returns the existing hook.",
+      inputSchema: {
+        text: z.string().min(3).max(300).describe('The opening line, as said or written.'),
+        note: z.string().max(500).optional().describe('Optional note on why it works.'),
+        network: z.string().max(20).optional().describe('Optional network it was seen on, e.g. instagram.'),
+        inspiration_id: z.string().optional().describe('Optional saved post (list_inspiration) it came from.'),
+      },
+    },
+    async ({ text, note, network, inspiration_id }, extra) =>
+      toContent(await api(extra).post('/api/analytics/reach-lab/hooks', { text, note, network, inspirationId: inspiration_id }))
+  );
+
+  server.registerTool(
+    'remove_hook',
+    {
+      title: 'Remove hook',
+      description: "Remove a hook from the library.",
+      inputSchema: { hook_id: z.string().min(1).describe('Id from list_hooks.') },
+    },
+    async ({ hook_id }, extra) => toContent(await api(extra).delete(`/api/analytics/reach-lab/hooks/${encodeURIComponent(hook_id)}`))
+  );
+
+  server.registerTool(
+    'remove_inspiration',
+    {
+      title: 'Remove inspiration',
+      description:
+        "Remove a saved inspiration post. Refused when the post has tests, so their results are kept.",
+      inputSchema: { inspiration_id: z.string().min(1).describe('Id from list_inspiration.') },
+    },
+    async ({ inspiration_id }, extra) => toContent(await api(extra).delete(`/api/analytics/reach-lab/inspiration/${encodeURIComponent(inspiration_id)}`))
+  );
+
+  server.registerTool(
+    'get_ai_usage',
+    {
+      title: 'Get AI usage',
+      description:
+        "How much of this month's AI allowance the workspace used. The allowance is one amount covering posts on X, X post reads and stats, spin-off video clips, Shorts video and any writing on a paid outside provider, and is a share of what the plan costs per month. Returns the dollars used and included, the split by kind (`byCategory`: articles, spinoffs, xPosts, xReads, xSync, video, shorts), the part articles may use (`articlesCapUsd`, inside the total), the reset date, and which own-key slots are filled (never a key). When `reached` is true, articles, spin-offs, X stats and video answer 429 or pause until the 1st unless the workspace saved its own provider key (one key slot for writing, one for video). Posts already scheduled on X still go out. Keys can only be added by a workspace owner or admin in the browser, at the `settingsUrl` in the answer: never ask the user to paste a key into the chat.",
+      inputSchema: {},
+    },
+    async (_args, extra) => {
+      const r = await api(extra).get('/api/ai-budget');
+      const j: any = r.data ?? {};
+      if (!r.ok) return toContent(r);
+      return toContent({ ...r, data: { ...(j.budget ?? {}), ownKeys: Array.isArray(j.keys) ? j.keys.filter((k: any) => k?.set).map((k: any) => k.provider) : [] } });
+    }
+  );
+
+  server.registerTool(
+    'create_video_spinoff',
+    {
+      title: 'Create video spin-off',
+      description:
+        "Make one short vertical AI video clip for a test. The caption is taken from one of the test's text variants. It takes 1 to 3 minutes: the call returns at once with the variant id and status \"generating\", and test_results shows when the clip is ready. The finished clip lands in the approval queue as a draft tagged to the test, with its own tracked link. This tool never publishes. It uses the workspace's monthly AI allowance. A 429 means the allowance is used up (or a daily or per-test clip limit was reached) and the answer says where to add an own key. Put the words in the caption: generated video cannot be trusted to render text, so the scene should describe visuals only.",
+      inputSchema: {
+        test_id: z.string().min(1).describe('Test id from list_tests or create_test_from_url.'),
+        network: z.enum(['instagram', 'tiktok', 'youtube', 'twitter', 'x', 'facebook', 'threads', 'linkedin']).describe('Network the clip is drafted for (x is accepted as twitter).'),
+        variant_id: z.string().optional().describe('Text variant of the test to take the caption from. Default: the first text variant.'),
+        scene: z.string().max(600).optional().describe('Optional visual description of the clip. Default: a simple scene that fits the caption.'),
+        duration_seconds: z.number().int().min(3).max(10).optional().describe('Clip length. Default 5.'),
+        aspect_ratio: z.enum(['9:16', '1:1', '16:9']).optional().describe('Default 9:16 (vertical).'),
+        account_ids: reachAccountIds,
+      },
+    },
+    async ({ test_id, network, variant_id, scene, duration_seconds, aspect_ratio, account_ids }, extra) =>
+      toContent(
+        await api(extra).post(`/api/analytics/reach-lab/tests/${encodeURIComponent(test_id)}/video`, {
+          network,
+          variantId: variant_id,
+          scene,
+          durationSec: duration_seconds,
+          aspectRatio: aspect_ratio,
+          accountIds: account_ids,
+        })
+      )
+  );
+
+  server.registerTool(
+    'get_test_settings',
+    {
+      title: 'Get test settings',
+      description:
+        "Read the workspace's test settings: whether variants wait in the approval queue (default) or are scheduled at the best times, which writing option is selected, which options are available, and how much of this month's AI allowance is used (`allowance`; the same numbers as get_ai_usage). On a plan without Reach the answer is {locked: true}.",
+      inputSchema: {},
+    },
+    async (_args, extra) => toContent(await api(extra).get('/api/analytics/reach-lab/settings'))
+  );
+
+  server.registerTool(
+    'set_test_settings',
+    {
+      title: 'Set test settings',
+      description:
+        "Change the workspace's test settings. `auto_schedule: true` makes every future test schedule its variants at the workspace's best times with NO human approval, so it needs a connection that may publish (a draft-only connection gets a 403). `auto_schedule: false` returns to the approval queue.",
+      inputSchema: {
+        auto_schedule: z.boolean().optional().describe('true = schedule variants without approval. false = approval queue (default).'),
+        spinoff_provider: z.string().max(40).optional().describe('Writing option id, one of availableProviders from get_test_settings.'),
+      },
+    },
+    async ({ auto_schedule, spinoff_provider }, extra) =>
+      toContent(await api(extra).patch('/api/analytics/reach-lab/settings', { autoSchedule: auto_schedule, spinoffProvider: spinoff_provider }))
+  );
+
+  server.registerTool(
+    'create_test_from_url',
+    {
+      title: 'Create test from a post URL',
+      description:
+        "Copy a post link and test spin-offs of it. Saves the post as inspiration (same reading rules as add_inspiration; an Instagram Reel or post link works as a source, spin-offs are still written for the text networks), writes 2 to 5 new posts on the same idea in the workspace's own voice (its recent posts are read first; no dashes, 0 to 1 hashtag, no links or mentions, never a copy of the source), and creates one draft per variant. Drafts wait in the approval queue (list_approvals, approve_draft) unless the workspace turned on auto-schedule AND this connection may publish. Pass `destination_url` to give each variant its own tracked short link, so test_results can show clicks, signups and paid per variant. Each call uses the workspace's monthly AI allowance (get_ai_usage); a 429 means it is used up until the 1st, and the answer says where the workspace can add its own key. Returns the test with its variants and draft ids.",
+      inputSchema: {
+        url: z.string().max(500).optional().describe('Link to the post to spin off. Omit when inspiration_id is given.'),
+        inspiration_id: z.string().optional().describe('Use a post already saved (list_inspiration) instead of a URL.'),
+        text: z.string().max(5000).optional().describe('Text of the source post as the user copied it, for networks that do not share it.'),
+        variants: z.number().int().min(2).max(5).optional().describe('Spin-offs per network. Default 3.'),
+        networks: reachNetworks,
+        destination_url: z.string().url().max(500).optional().describe('https link every variant should send people to.'),
+        account_ids: reachAccountIds,
+        hook_ids: z.array(z.string()).max(5).optional().describe('Up to 5 hook ids from list_hooks. Some variants open with the same kind of first line, in new words.'),
+        direction: z.string().max(300).optional().describe('Optional steer from the user in one sentence.'),
+      },
+    },
+    async ({ url, inspiration_id, text, variants, networks, destination_url, account_ids, direction, hook_ids }, extra) =>
+      toContent(
+        await api(extra).post('/api/analytics/reach-lab/tests', {
+          url,
+          inspirationId: inspiration_id,
+          text,
+          variants,
+          networks,
+          destinationUrl: destination_url,
+          accountIds: account_ids,
+          steer: direction,
+          hookIds: hook_ids,
+        })
+      )
+  );
+
+  server.registerTool(
+    'list_tests',
+    {
+      title: 'List tests',
+      description:
+        "The workspace's tests, newest first (up to 30). Each has its source post, its variants with state (waiting_approval, scheduled, published, rejected, failed) and numbers, the picked winner if decided, and a `suggestion` while it runs. On a plan without Reach the answer is {locked: true}.",
+      inputSchema: {},
+    },
+    async (_args, extra) => toContent(await api(extra).get('/api/analytics/reach-lab/tests'))
+  );
+
+  server.registerTool(
+    'test_results',
+    {
+      title: 'Test results',
+      description:
+        "Results of one test: per variant the text, state, post link, views, engagement rate, and clicks, signups and paid from its tracked link (null when the variant has no tracked link). `counting: true` = published under 48 hours ago. `suggestion` names the variant that is strictly ahead on the deepest step with data (paid, then signups, clicks, views, engagement), or explains why there is no winner yet. On a plan without Reach the answer is {locked: true}.",
+      inputSchema: { test_id: z.string().min(1).describe('Test id from list_tests or create_test_from_url.') },
+    },
+    async ({ test_id }, extra) => toContent(await api(extra).get(`/api/analytics/reach-lab/tests/${encodeURIComponent(test_id)}`))
+  );
+
+  server.registerTool(
+    'promote_winner',
+    {
+      title: 'Promote the winning variant',
+      description:
+        "Close a test with a winner. Without `variant_id` the suggested winner is used (409 when the numbers have not picked one). Losing variants still waiting for approval are withdrawn; scheduled or published posts are left alone. Pass `networks` to also draft the winning text for other networks. Those drafts go to the approval queue and are never published by this tool.",
+      inputSchema: {
+        test_id: z.string().min(1).describe('Test id.'),
+        variant_id: z.string().optional().describe('Pick this variant yourself instead of the suggested one.'),
+        networks: reachNetworks,
+        account_ids: reachAccountIds,
+      },
+    },
+    async ({ test_id, variant_id, networks, account_ids }, extra) =>
+      toContent(
+        await api(extra).post(`/api/analytics/reach-lab/tests/${encodeURIComponent(test_id)}/promote`, { variantId: variant_id, networks, accountIds: account_ids })
+      )
+  );
 }
 
 export const TOOL_NAMES = [
+  'reach_summary',
+  'reach_list_posts',
+  'reach_get_post',
+  'reach_hints',
+  'list_creators',
+  'add_creator',
+  'remove_creator',
+  'list_inspiration',
+  'add_inspiration',
+  'update_inspiration',
+  'list_hooks',
+  'add_hook',
+  'remove_hook',
+  'remove_inspiration',
+  'get_ai_usage',
+  'create_video_spinoff',
+  'get_test_settings',
+  'set_test_settings',
+  'create_test_from_url',
+  'list_tests',
+  'test_results',
+  'promote_winner',
   'list_lemmy_communities',
   'list_slack_channels',
   'whoami',
@@ -2053,14 +3063,23 @@ export const TOOL_NAMES = [
   'list_boards',
   'list_posts',
   'get_post',
+  'list_accounts',
+  'list_account_meta_fields',
+  'get_account_meta',
+  'set_account_meta',
+  'bulk_set_account_meta',
+  'get_account_meta_history',
+  'get_analytics_by_meta',
   'schedule_post',
   'publish_post',
+  'update_post',
   'cancel_post',
   'get_engagement_summary',
   'get_optimal_times',
   'scheduler_status',
   'create_digest_drafts',
   'create_drafts',
+  'import_posts_csv',
   'read_article_draft',
   'edit_article_draft',
   'review_article_draft',
@@ -2073,9 +3092,6 @@ export const TOOL_NAMES = [
   'list_approvals',
   'shorts_generate',
   'generate_short_video',
-  'persona_create',
-  'persona_list',
-  'persona_status',
   'shorts_status',
   'publish_thread',
   'get_post_metrics',
@@ -2088,9 +3104,14 @@ export const TOOL_NAMES = [
   'autoseo_verify_site',
   'autoseo_list_sites',
   'autoseo_configure',
+  'autoseo_set_approval_mode',
   'autoseo_auto_configure',
   'autoseo_propose_topics',
+  'autoseo_mine_questions',
+  'autoseo_rising_phrases',
   'autoseo_generate_post',
+  'autoseo_import_article',
+  'autoseo_import_batch',
   'keyword_research',
   'keyword_add_to_plan',
   'create_posts_from_source',
@@ -2099,6 +3120,9 @@ export const TOOL_NAMES = [
   'create_dm_funnel',
   'list_dm_funnels',
   'list_funnel_hits',
+  'build_in_public_configure',
+  'resolve_approval',
+  'dm_funnel_activate',
 ];
 
 /** Subset covering the AutoSEO + keyword planning workflow; see autoseo-tools.ts. */
@@ -2108,9 +3132,14 @@ export const AUTOSEO_TOOL_NAMES = [
   'autoseo_verify_site',
   'autoseo_list_sites',
   'autoseo_configure',
+  'autoseo_set_approval_mode',
   'autoseo_auto_configure',
   'autoseo_propose_topics',
+  'autoseo_mine_questions',
+  'autoseo_rising_phrases',
   'autoseo_generate_post',
+  'autoseo_import_article',
+  'autoseo_import_batch',
   'keyword_research',
   'keyword_add_to_plan',
 ];
