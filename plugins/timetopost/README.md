@@ -6,7 +6,7 @@ TimeToPost is a social media scheduler your assistant can operate. This plugin c
 
 - Writes post drafts in the voice of each connected account and saves them in TimeToPost.
 - Schedules posts at the best time for each account, based on that account's own engagement history.
-- Publishes to 16 networks, including X, Instagram, TikTok, Threads, Bluesky and Mastodon.
+- Publishes to 17 networks, including Instagram, X, TikTok, LinkedIn, Threads, YouTube, Bluesky and Mastodon.
 - Reads post performance and summarizes what worked.
 - Connects a blog and prepares AutoSEO article drafts from researched topics.
 

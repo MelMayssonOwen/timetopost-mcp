@@ -6,7 +6,7 @@
 [Model Context Protocol](https://modelcontextprotocol.io) server for
 [TimeToPost](https://timetopost.co). Connect it to Claude, Cursor, VS Code,
 Windsurf, ChatGPT or any MCP client and your agent can write drafts, queue them
-in an approval inbox, schedule or publish posts to 16 networks, pick the best
+in an approval inbox, schedule or publish posts to 17 networks, pick the best
 time to post from your own engagement history, read analytics, upload media,
 generate short videos and run AutoSEO blog workflows. Hosted, OAuth sign-in, no
 API key to copy.
@@ -16,9 +16,9 @@ TikTok, Threads, Bluesky, Mastodon and more), schedule posts from an AI
 assistant, or give an autonomous agent a safe publishing path where a human
 approves before anything goes live.
 
-Supported networks: Instagram, X, TikTok, Threads, Bluesky, Mastodon, Nostr,
-Pixelfed, Telegram, Tumblr, WordPress, Ghost, DEV, Whop, Listmonk and Buttondown.
-Coming soon: LinkedIn, YouTube, Pinterest, Discord, Slack, Lemmy, Dribbble, Kick, Twitch and Farcaster.
+Supported networks (17): Instagram, X, Bluesky, Mastodon, Pixelfed, Telegram, Tumblr, WordPress, Ghost, DEV, Write.as, Whop, Buttondown, TikTok, LinkedIn, Threads and YouTube.
+Coming soon: Nostr, Pinterest, Listmonk, Discord, Slack, Lemmy, Dribbble, Kick, Twitch and Farcaster.
+The current list is always at https://timetopost.co/docs/integrations/
 
 Mirror posting: post on X and it is mirrored to your other connected networks.
 

@@ -1,8 +1,8 @@
 {
   "name": "timetopost-mcp",
-  "version": "0.4.0",
+  "version": "0.4.2",
   "mcpName": "io.github.MelMayssonOwen/timetopost-mcp",
-  "description": "Official MCP server for TimeToPost \u2014 let AI agents schedule posts, manage approval-gated drafts, read analytics, run AutoSEO workflows, and publish through the real scheduler pipeline.",
+  "description": "Official MCP server for TimeToPost. AI agents schedule and publish to 17 social networks, manage approval-gated drafts, read analytics and run AutoSEO workflows.",
   "type": "module",
   "license": "MIT",
   "homepage": "https://timetopost.co/docs/mcp/",
