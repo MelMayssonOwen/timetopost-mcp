@@ -2520,13 +2520,14 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
     {
       title: 'Create DM funnel draft (Instagram or X)',
       description:
-        'Create a DM funnel: an Instagram comment-to-DM funnel (default) or an X keyword rule. scope "account" = keyword rule on EVERY post of the account (no postId; for "Comment PIANO and I\'ll DM you the link" on every video; paid plans; one live rule per keyword per account; one DM per person per keyword). scope "post" = one published or scheduled post (postId required; while creating a post use schedule_post dmFunnel). matchMode "exact" (default for account) fires only when the whole comment is the keyword, ignoring case, punctuation, emoji and a leading @mention; "contains" (default for post) fires on the keyword as a whole word. A post funnel wins over an account rule on its post. Each match gets one official Private Reply with the rendered {{link}} within seconds; publicReplyTemplate is optional (off when omitted). ON by default (active:false saves it paused); switching on needs a publish-capable token, else it saves paused and dm_funnel_activate turns it on. promoCode (active Stripe promotion code) is added as ?promo= on the redirect. trackClicks (default true) sends a click-tracked go short link tagged by linkTags; list_dm_funnels reports hits, sent and clicks. trackClicks false sends leadUrl exactly (stats tracking "off", clicks null). Keywords ignore case, width and apostrophes; duplicates collapse. X (provider "twitter"): integrationId is an X account, the rule covers the whole account (scope and postId are not used), and people DM the keyword to the X account and get one DM back with the link and the line "Reply STOP to opt out". A comment or reply on X never triggers a DM. One reply per person per rule per 30 days. The X account must be reconnected once to grant DM reading. dailyCap up to 200 on X (50 on Instagram). publicReplyTemplate on X is optional, at most 240 characters with no link: it posts one public reply when someone replies to the account\'s own post with the keyword.',
+        'Create a DM funnel: an Instagram comment-to-DM funnel (default) or an X keyword rule. scope "account" = keyword rule on EVERY post of the account (no postId; paid plans; one live rule per keyword per account; one DM per person per keyword). scope "post" = one published or scheduled post (postId required; while creating a post use schedule_post dmFunnel). matchMode "exact" (default for account) fires only when the whole comment is the keyword, ignoring case, punctuation, emoji and a leading @mention; "contains" (default for post) fires on the keyword as a whole word. Each match gets one official Private Reply with the rendered {{link}} within seconds; publicReplyTemplate is optional (off when omitted). ON by default (active:false saves it paused); switching on needs a publish-capable token, else it saves paused and dm_funnel_activate turns it on. promoCode (active Stripe promotion code) is added as ?promo= on the redirect. trackClicks (default true) sends a click-tracked go short link tagged by linkTags; list_dm_funnels reports hits, sent and clicks. trackClicks false sends leadUrl exactly (stats tracking "off", clicks null). X (provider "twitter"): integrationId is an X account, the rule covers the whole account (scope and postId are not used), and people DM the keyword to the X account and get one DM back with the link and the line "Reply STOP to opt out". One reply per person per rule per 30 days. The X account must be reconnected once to grant DM reading. dailyCap up to 200 on X (50 on Instagram). publicReplyTemplate on X is optional, at most 240 characters with no link: it posts one public reply when someone replies to the account\'s own post with the keyword.' +
+        ' Threads (provider "threads"): people reply to the account\'s own Threads post with the keyword and get one public reply with the link. dmTemplate is the reply text (max 500 characters); dailyCap up to 50.',
       inputSchema: {
         name: z.string().min(1).max(100),
         provider: z
-          .enum(['instagram', 'twitter'])
+          .enum(['instagram', 'twitter', 'threads'])
           .optional()
-          .describe('"instagram" (default) or "twitter" for an X keyword rule (people DM the keyword to the X account)'),
+          .describe('"instagram" (default), "twitter" for an X keyword rule (people DM the keyword to the X account) or "threads" (people reply to the account\'s own Threads post with the keyword)'),
         integrationId: z.string().describe('Instagram integration id (or X integration id when provider is "twitter") from list_integrations'),
         scope: z
           .enum(['post', 'account'])
@@ -2590,7 +2591,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
           provider,
           integrationId,
           scope,
-          postId: provider === 'twitter' || scope === 'account' ? undefined : postId,
+          postId: provider === 'twitter' || provider === 'threads' || scope === 'account' ? undefined : postId,
           keywords,
           matchMode,
           dmTemplate,
@@ -2612,9 +2613,10 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
       title: 'List DM funnels (Instagram and X)',
       description:
         "List this organization's DM funnels: Instagram (post funnels and account-wide keyword rules; scopeKey \"post\" or \"account\", matchMode \"exact\" or \"contains\"), including funnelStatus (live | waiting_for_publish | paused), account and post snapshots, keywords, today's reserved send usage, poll errors, and reconnect state. Read-only; switch a funnel on or off with dm_funnel_activate. Each funnel includes stats {hits, sent, clicks, uniqueClicks, tracking}, promoCode, utmCampaign, trackClicks and destinationUrl (the tracked short link when trackClicks is true; the exact leadUrl when trackClicks is false, with stats.tracking \"off\" and clicks null)." +
-        " With provider \"twitter\", the list covers X keyword rules, whose stats also include optOuts and publicReplies; people DM the keyword to the X account, a comment or reply on X never triggers a DM, and the X account must be reconnected once to grant DM reading.",
+        " With provider \"twitter\", the list covers X keyword rules, whose stats also include optOuts and publicReplies; people DM the keyword to the X account, a comment or reply on X never triggers a DM, and the X account must be reconnected once to grant DM reading." +
+        " With provider \"threads\", the list covers Threads keyword rules: people reply to the account's own Threads post with the keyword and get one public reply with the link.",
       inputSchema: {
-        provider: z.enum(['instagram', 'twitter']).optional().describe('Only list Instagram funnels or X keyword rules ("twitter"). Omit for both'),
+        provider: z.enum(['instagram', 'twitter', 'threads']).optional().describe('Only list Instagram funnels, X keyword rules ("twitter") or Threads keyword rules ("threads"). Omit for all'),
         integrationId: z.string().optional(),
         scope: z.enum(['post', 'account']).optional(),
         active: z.boolean().optional(),
