@@ -21,7 +21,7 @@ description: Open-source (MIT) MCP server that lets Claude, Cursor and other AI 
 claude mcp add --transport http timetopost https://api.timetopost.co/mcp
 ```
 
-Sign in with your email and a 6-digit code. The token this creates is a normal TimeToPost API token, visible and revocable in **Settings → API**.
+Sign in with your email and a 6-digit code. The token this creates is a normal TimeToPost API token, visible and revocable in **Settings → Apps & API**.
 
 ### Option B: local stdio package
 
@@ -49,7 +49,7 @@ claude mcp add timetopost \
   -- npx -y timetopost-mcp
 ```
 
-Create the token at timetopost.co → Settings → API.
+Create the token at timetopost.co → Settings → Apps & API.
 
 ## First three calls
 
