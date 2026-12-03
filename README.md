@@ -55,7 +55,7 @@ clients that accept URL-based MCP configuration:
 ```
 
 Client-specific setup details are in the [public docs](https://timetopost.co/docs/mcp/).
-You can revoke access from **Settings → API** in TimeToPost.
+You can revoke access from **Settings → Apps & API** in TimeToPost.
 
 ## Claude Code plugin and skill
 
@@ -117,7 +117,7 @@ posting times from your engagement history, or summarize recent post performance
 
 For clients that use a local stdio process, install from this public repository.
 You need Git, Node.js 18 or later, npm and a TimeToPost API token from
-**Settings → API**.
+**Settings → Apps & API**.
 
 ```bash
 git clone https://github.com/MelMayssonOwen/timetopost-mcp.git
