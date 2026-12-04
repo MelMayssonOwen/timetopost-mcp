@@ -29,7 +29,7 @@ In Claude Code, install it in one step:
 
 ## What is included
 
-- Connector: the hosted TimeToPost MCP server at `https://api.timetopost.co/mcp` (114 tools).
+- Connector: the hosted TimeToPost MCP server at `https://api.timetopost.co/mcp` (126 tools).
 - Skill `schedule-social-posts`: drafting, timing and scheduling.
 - Skill `best-times`: best posting times in your time zone and scheduling into them.
 - Skill `read-stats`: post, account and funnel numbers.

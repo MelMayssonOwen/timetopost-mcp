@@ -1,6 +1,6 @@
 {
   "name": "timetopost-mcp",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "mcpName": "io.github.MelMayssonOwen/timetopost-mcp",
   "description": "Official MCP server for TimeToPost. AI agents schedule and publish to 17 social networks, manage approval-gated drafts, read analytics and run AutoSEO workflows.",
   "type": "module",

@@ -22,7 +22,7 @@ The current list is always at https://timetopost.co/docs/integrations/
 
 Mirror posting: post on X and it is mirrored to your other connected networks.
 
-The hosted server exposes 114 tools; the npm/stdio package (0.4.2) exposes 98 of them.
+The hosted server exposes 126 tools; the npm/stdio package (0.5.0) exposes 118 of them.
 Call `get_capabilities` for what your workspace can use.
 
 - Hosted MCP endpoint: **https://api.timetopost.co/mcp**
@@ -117,7 +117,8 @@ Discover the available tools through your client's MCP tool list and use
 | Drafts and approvals | `create_drafts`, `create_digest_drafts`, `create_posts_from_source`, `list_drafts`, `approve_draft`, `reject_draft`, `list_approvals`, `list_sources`, `get_source_status` |
 | Analytics and timing | `get_engagement_summary`, `get_engagement_by_tag`, `get_optimal_times`, `get_post_metrics`, `list_brands`, `calculate_engagement`, `build_campaign_urls`, `best_time_teaser` |
 | Voice and prompts | `prompt_suggest`, `prompt_library_list`, `add_to_collection` |
-| Account details | `list_accounts`, `list_account_meta_fields`, `get_account_meta`, `set_account_meta`, `bulk_set_account_meta`, `get_account_meta_history`, `get_analytics_by_meta` |
+| Account details | `list_accounts`, `list_account_meta_fields`, `get_account_meta`, `set_account_meta`, `bulk_set_account_meta`, `get_account_meta_history`, `get_analytics_by_meta`, `list_account_meta_presets`, `save_account_meta_preset`, `import_accounts`, `get_account_stats`, `set_custom_field_def`, `delete_custom_field_def`, `set_bio_link` |
+| Source codes and conversions | `lookup_source_code`, `export_source_codes`, `get_conversions_summary`, `list_conversions`, `push_conversions` |
 | Build in public and DM funnels | `build_in_public_connect_link`, `build_in_public_status`, `create_dm_funnel`, `list_dm_funnels`, `list_funnel_hits` |
 | AutoSEO and articles | `autoseo_connect_site`, `autoseo_integration_kit`, `autoseo_verify_site`, `autoseo_list_sites`, `autoseo_configure`, `autoseo_auto_configure`, `autoseo_propose_topics`, `autoseo_generate_post`, `read_article_draft`, `edit_article_draft`, `review_article_draft`, `list_articles`, `get_article`, `update_article` |
 | SEO and GEO research | `keyword_research`, `keyword_add_to_plan`, `keyword_snapshot`, `seo_audit`, `geo_visibility_check` |
