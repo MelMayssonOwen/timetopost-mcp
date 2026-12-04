@@ -1,0 +1,11 @@
+{
+  "name": "timetopost",
+  "description": "Draft, approve and schedule social posts for X, LinkedIn, Instagram, TikTok and other connected networks, then read engagement.",
+  "version": "1.0.0",
+  "author": { "name": "Opsibyte", "email": "hello@timetopost.co" },
+  "homepage": "https://timetopost.co/",
+  "repository": "https://github.com/MelMayssonOwen/timetopost-mcp",
+  "license": "MIT",
+  "keywords": ["social media", "scheduling", "posting", "x", "linkedin", "instagram", "tiktok", "mcp", "timetopost"],
+  "logo": "assets/logo.png"
+}
