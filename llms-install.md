@@ -45,7 +45,7 @@ Write the real token into `TIMETOPOST_API_TOKEN` in the settings file. Do not le
 
 ## Option B: hosted server (browser sign-in)
 
-The hosted server at `https://api.timetopost.co/mcp` exposes 106 tools and uses OAuth, so the user must complete a sign-in in their browser. Add this entry under `mcpServers`:
+The hosted server at `https://api.timetopost.co/mcp` exposes 114 tools and uses OAuth, so the user must complete a sign-in in their browser. Add this entry under `mcpServers`:
 
 ```json
 {
