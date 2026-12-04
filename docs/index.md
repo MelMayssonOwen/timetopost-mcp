@@ -59,7 +59,7 @@ Create the token at timetopost.co → Settings → Apps & API.
 
 ## What the agent can do
 
-The hosted server exposes 114 tools; the npm package (0.4.2) registers 98 of them.
+The hosted server exposes 126 tools; the npm package (0.5.0) registers 118 of them.
 
 | Area | Tools |
 |---|---|

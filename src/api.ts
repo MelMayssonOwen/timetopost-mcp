@@ -48,6 +48,9 @@ export class TimeToPostApi {
   post(path: string, body?: unknown) {
     return this.request('POST', path, body);
   }
+  put(path: string, body?: unknown) {
+    return this.request('PUT', path, body);
+  }
   patch(path: string, body?: unknown) {
     return this.request('PATCH', path, body);
   }
@@ -55,7 +58,7 @@ export class TimeToPostApi {
     return this.request('DELETE', path);
   }
 
-  requestWithMcpHeader(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, body?: unknown) {
+  requestWithMcpHeader(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, body?: unknown) {
     return this.request(method, path, body, { 'x-ttp-client': 'mcp' });
   }
 }

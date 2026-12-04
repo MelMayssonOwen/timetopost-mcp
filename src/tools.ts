@@ -82,7 +82,7 @@ function toContent(result: ApiResult) {
 
 async function requestWithMcpHeader(
   api: TimeToPostApi,
-  method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   path: string,
   body?: unknown
 ): Promise<ApiResult> {
@@ -108,6 +108,7 @@ const CONNECT_PROVIDERS = [
   'facebook',
   'pinterest',
   'youtube',
+  'gmb',
   'linkedin', 'linkedin_page',
   'reddit',
   'threads',
@@ -150,6 +151,18 @@ export const TOOL_CAPABILITIES: Record<string, 'read' | 'draft' | 'publish'> = {
   bulk_set_account_meta: 'draft',
   get_account_meta_history: 'read',
   get_analytics_by_meta: 'read',
+  list_account_meta_presets: 'read',
+  get_account_stats: 'read',
+  lookup_source_code: 'read',
+  export_source_codes: 'read',
+  get_conversions_summary: 'read',
+  list_conversions: 'read',
+  save_account_meta_preset: 'draft',
+  import_accounts: 'draft',
+  push_conversions: 'draft',
+  set_custom_field_def: 'draft',
+  delete_custom_field_def: 'draft',
+  set_bio_link: 'draft',
   upload_media: 'draft',
   prepare_media_upload: 'draft',
   finalize_media_upload: 'draft',
@@ -222,9 +235,17 @@ export const TOOL_CAPABILITIES: Record<string, 'read' | 'draft' | 'publish'> = {
   remove_inspiration: 'draft',
   get_ai_usage: 'read',
   create_video_spinoff: 'draft',
+  create_slideshow_test_from_inspiration: 'draft',
+  list_reaction_clips: 'read',
+  get_reaction_clip: 'read',
+  add_reaction_clip: 'draft',
+  create_reaction_video: 'draft',
+  get_reaction_video: 'read',
   get_test_settings: 'read',
   set_test_settings: 'draft',
   create_test_from_url: 'draft',
+  list_clone_products: 'read',
+  clone_from_url: 'draft',
   list_tests: 'read',
   test_results: 'read',
   promote_winner: 'draft',
@@ -265,11 +286,23 @@ export const TOOL_ANNOTATIONS: Record<keyof typeof TOOL_CAPABILITIES, ToolAnnota
   bulk_set_account_meta: { title: 'Bulk Set Account Details', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   get_account_meta_history: { title: 'Account Details History', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   get_analytics_by_meta: { title: 'Analytics By Account Details', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  list_account_meta_presets: { title: 'List Account Detail Presets', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  get_account_stats: { title: 'Get Account Stats', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  lookup_source_code: { title: 'Look Up Source Code', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  export_source_codes: { title: 'Export Source Codes', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  get_conversions_summary: { title: 'Conversions Summary', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  list_conversions: { title: 'List Conversions', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  save_account_meta_preset: { title: 'Save Account Detail Preset', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  import_accounts: { title: 'Import Accounts', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  push_conversions: { title: 'Push Conversions', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  set_custom_field_def: { title: 'Set Custom Field Definition', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  delete_custom_field_def: { title: 'Delete Custom Field Definition', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  set_bio_link: { title: 'Set Bio Link', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   upload_media: { title: 'Upload Media', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   prepare_media_upload: { title: 'Prepare Media Upload', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   finalize_media_upload: { title: 'Finalize Media Upload', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   schedule_post: { title: 'Schedule Post', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
-  publish_post: { title: 'Publish Post', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  publish_post: { title: 'Publish Post', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   update_post: { title: 'Update / Reschedule Post', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   cancel_post: { title: 'Cancel Post', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   get_engagement_summary: { title: 'Get Engagement Summary', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -291,7 +324,7 @@ export const TOOL_ANNOTATIONS: Record<keyof typeof TOOL_CAPABILITIES, ToolAnnota
   shorts_generate: { title: 'Generate Short', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   generate_short_video: { title: 'Generate Short Video', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   shorts_status: { title: 'Shorts Status', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  publish_thread: { title: 'Publish Thread', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  publish_thread: { title: 'Publish Thread', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   list_brands: { title: 'List Brands', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   get_engagement_by_tag: { title: 'Get Engagement By Tag', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   get_post_metrics: { title: 'Get Post Metrics', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -337,9 +370,17 @@ export const TOOL_ANNOTATIONS: Record<keyof typeof TOOL_CAPABILITIES, ToolAnnota
   remove_inspiration: { title: 'Remove Inspiration', readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   get_ai_usage: { title: 'Get AI Usage', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   create_video_spinoff: { title: 'Create Video Spin-off', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  create_slideshow_test_from_inspiration: { title: 'Create Slideshow Test', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  list_reaction_clips: { title: 'List Reaction Clips', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  get_reaction_clip: { title: 'Get Reaction Clip', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  add_reaction_clip: { title: 'Add Reaction Clip', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  create_reaction_video: { title: 'Create Reaction Video', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  get_reaction_video: { title: 'Get Reaction Video', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   get_test_settings: { title: 'Get Test Settings', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   set_test_settings: { title: 'Set Test Settings', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   create_test_from_url: { title: 'Create Test From URL', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  list_clone_products: { title: 'List Clone Products', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  clone_from_url: { title: 'Clone From URL', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   list_tests: { title: 'List Tests', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   test_results: { title: 'Test Results', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   promote_winner: { title: 'Promote Winner', readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
@@ -428,6 +469,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
   const api = (extra: unknown) => ({
     get: (path: string) => requestWithMcpHeader(apiFor(extra), 'GET', path),
     post: (path: string, body?: unknown) => requestWithMcpHeader(apiFor(extra), 'POST', path, body),
+    put: (path: string, body?: unknown) => requestWithMcpHeader(apiFor(extra), 'PUT', path, body),
     patch: (path: string, body?: unknown) => requestWithMcpHeader(apiFor(extra), 'PATCH', path, body),
     delete: (path: string) => requestWithMcpHeader(apiFor(extra), 'DELETE', path),
   });
@@ -448,7 +490,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
     {
       title: 'Capability map (start here)',
       description:
-        "START HERE when mapping what TimeToPost can do. Returns the authoritative machine-readable capability map: post statuses + lifecycle, thread rules, per-platform platformData shapes, the engine-draft approval lifecycle and idempotency contract, the org/multi-account model (incl. the brand-vs-BrandVoice terminology distinction), metrics fields + ingestion cadence, AutoSEO, DM Funnels, the Weekly X Trend-Rider, the warm-outbound DM engager loop, backlink/email outreach, the link shortener + click analytics, Launch with TTP, the link-in-bio public profile, and THIS org's live connections including token-refresh semantics (e.g. X access tokens live 2h by design and refresh automatically at publish, a past expiresAt with hasRefreshCapability=true is normal, NOT a dead integration). Trust this over inferences from other tools' raw fields.",
+        "START HERE when mapping what TimeToPost can do. Returns the authoritative machine-readable capability map: post statuses + lifecycle, thread rules, per-platform platformData shapes, the engine-draft approval lifecycle and idempotency contract, the org/multi-account model (incl. the brand-vs-BrandVoice terminology distinction), metrics fields + ingestion cadence, AutoSEO, DM Funnels, the Weekly X Trend-Rider, the warm-outbound DM engager loop, backlink/email outreach, the link shortener + click analytics, Launch with TTP, the link-in-bio public profile, and THIS org's live connections including token-refresh semantics (e.g. X access tokens live 2h by design and refresh automatically at publish, a past expiresAt with hasRefreshCapability=true is normal, NOT a dead integration). It also returns `plan`: this workspace's tier and, on the free plan, the account cap, monthly post allowance, usage, reset date and upgradeUrl; read it before planning posts so you never schedule past the limit. Trust this over inferences from other tools' raw fields.",
       inputSchema: {},
     },
     async (_args, extra) => toContent(await api(extra).get('/api/capabilities'))
@@ -831,26 +873,232 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
     {
       title: 'Analytics by account details',
       description:
-        'Compare post results by account details. Groups published posts (one row per account a post went to) by 1 or 2 fields of the account details pinned at publish, and returns per group n (posts with metrics), accounts, avg, median and sum of one metric. group_by accepts account detail fields from list_account_meta_fields, warmed_up (farm pack workspaces), provider, account (handle) and custom.<key>. Missing values are grouped as "not set". Default range: the last 90 days, 5,000 posts max. Example: group_by "device_type,warmed_up", metric "views".',
+        'Compare post results by account details. Groups published posts (one row per account a post went to) by 1 or 2 fields of the account details pinned at publish, and returns per group n (posts with metrics), accounts, avg, median and sum of one metric. group_by accepts account detail fields from list_account_meta_fields, warmed_up (farm pack workspaces), provider, account (handle) custom.<key>, and test_id, variant, model (post testMeta; adds totals of posts, views, engagement, link clicks per group). Missing values are grouped as "not set". Default range: the last 90 days, 5,000 posts max. Example: group_by "device_type,warmed_up", metric "views".',
       inputSchema: {
         group_by: z.string().describe('1 or 2 fields, comma separated, e.g. "role" or "device_type,warmed_up"'),
         metric: z
-          .enum(['views', 'reach', 'likes', 'comments', 'shares', 'saves', 'impressions', 'engagement_rate'])
+          .enum(['views', 'reach', 'likes', 'comments', 'shares', 'saves', 'impressions', 'engagement_rate', 'views_1h', 'views_24h', 'views_72h', 'views_7d', 'views_30d', 'views_per_follower_24h'])
           .optional()
           .describe('Metric to compare. Default views'),
         from: z.string().optional().describe('Optional start date (YYYY-MM-DD or ISO 8601). Default 90 days before to'),
         to: z.string().optional().describe('Optional end date. Default now'),
         provider: z.string().optional().describe('Optional network filter, e.g. tiktok'),
+        test_id: z.string().optional().describe('Optional: only posts of this test'),
       },
     },
-    async ({ group_by, metric, from, to, provider }, extra) => {
+    async ({ group_by, metric, from, to, provider, test_id }, extra) => {
       const q = new URLSearchParams({ group_by });
       if (metric) q.set('metric', metric);
       if (from) q.set('from', from);
       if (to) q.set('to', to);
       if (provider) q.set('provider', provider);
+      if (test_id) q.set('test_id', test_id);
       return toContent(await api(extra).get(`/api/analytics/by-meta?${q.toString()}`));
     }
+  );
+
+  server.registerTool(
+    'list_account_meta_presets',
+    {
+      title: 'List Account Detail Presets',
+      description:
+        'List the saved account detail presets of this workspace: id, name and values. Use a preset id as preset_id in bulk_set_account_meta; create one with save_account_meta_preset.',
+      inputSchema: {},
+    },
+    async (_args, extra) => toContent(await api(extra).get('/api/accounts/meta/presets'))
+  );
+
+  server.registerTool(
+    'get_account_stats',
+    {
+      title: 'Get Account Stats',
+      description:
+        'Get follower numbers of one account: followers per day (from stored snapshots) and followers at publish for its recent posts, with their view checkpoints. Account ids come from list_accounts. days sets how far back to look (default 90, max 365).',
+      inputSchema: {
+        account_id: z.string().describe('Account id from list_accounts.'),
+        days: z.number().int().min(1).max(365).optional().describe('Optional number of days back, 1 to 365. Default 90.'),
+      },
+    },
+    async ({ account_id, days }, extra) => {
+      const q = new URLSearchParams();
+      if (days !== undefined && days !== null) q.set('days', String(days));
+      return toContent(await api(extra).get(`/api/accounts/${encodeURIComponent(account_id)}/stats` + (q.toString() ? `?${q.toString()}` : '')));
+    }
+  );
+
+  server.registerTool(
+    'lookup_source_code',
+    {
+      title: 'Look Up Source Code',
+      description:
+        'Look up one source code and see what it belongs to (an account or one post on one account) with its short link and click numbers. Accepts a bare code like k7m2qx or a source_detail like so-k7m2qx. Codes come from export_source_codes, get_post targets or list_accounts.',
+      inputSchema: {
+        code: z.string().describe('Source code or source_detail, e.g. so-k7m2qx.'),
+      },
+    },
+    async ({ code }, extra) => toContent(await api(extra).get(`/api/source-codes/${encodeURIComponent(code)}`))
+  );
+
+  server.registerTool(
+    'export_source_codes',
+    {
+      title: 'Export Source Codes',
+      description:
+        'Export every source code of this workspace as JSON rows (code, what it belongs to, account details, short link). Optional kind (all, post_target or account) and a from and to date to limit the rows. Use lookup_source_code for one code.',
+      inputSchema: {
+        kind: z.enum(['all', 'post_target', 'account']).optional().describe('Optional. all (default), post_target or account.'),
+        from: z.string().optional().describe('Optional start date, YYYY-MM-DD or ISO 8601.'),
+        to: z.string().optional().describe('Optional end date, YYYY-MM-DD or ISO 8601.'),
+      },
+    },
+    async ({ kind, from, to }, extra) => {
+      const q = new URLSearchParams();
+      if (kind !== undefined && kind !== null) q.set('kind', String(kind));
+      if (from !== undefined && from !== null) q.set('from', String(from));
+      if (to !== undefined && to !== null) q.set('to', String(to));
+      q.set('format', 'json');
+      return toContent(await api(extra).get(`/api/source-codes/export?${q.toString()}`));
+    }
+  );
+
+  server.registerTool(
+    'get_conversions_summary',
+    {
+      title: 'Conversions Summary',
+      description:
+        'Summarize conversions (clicks, installs, signups, trials, purchases, revenue) per group, with the funnel and the step where most people drop off. group_by is account, post_target or one account detail such as niche, role or custom.<key> (see list_account_meta_fields). Default range: the last 30 days. modeled true spreads account level counts over post targets and needs group_by post_target; modeled rows are marked and never stored.',
+      inputSchema: {
+        from: z.string().optional().describe('Optional start date, YYYY-MM-DD.'),
+        to: z.string().optional().describe('Optional end date, YYYY-MM-DD.'),
+        app: z.string().optional().describe('Optional product slug, e.g. clef.'),
+        group_by: z.string().optional().describe('account (default), post_target, or one account detail field.'),
+        modeled: z.boolean().optional().describe('Optional. true needs group_by post_target.'),
+      },
+    },
+    async ({ from, to, app, group_by, modeled }, extra) => {
+      const q = new URLSearchParams();
+      if (from !== undefined && from !== null) q.set('from', String(from));
+      if (to !== undefined && to !== null) q.set('to', String(to));
+      if (app !== undefined && app !== null) q.set('app', String(app));
+      if (group_by !== undefined && group_by !== null) q.set('group_by', String(group_by));
+      if (modeled !== undefined && modeled !== null) q.set('modeled', String(modeled));
+      return toContent(await api(extra).get('/api/conversions/summary' + (q.toString() ? `?${q.toString()}` : '')));
+    }
+  );
+
+  server.registerTool(
+    'list_conversions',
+    {
+      title: 'List Conversions',
+      description:
+        'List the stored daily conversion rows: day, source code, app, platform, metric, value and feeder. Default range: the last 30 days, 10,000 rows at most (truncated says if more exist). Filter by code (so-xxxxxx), app or metric (click, install, first_open, signup, trial_start, purchase, revenue_usd_cents, refund).',
+      inputSchema: {
+        from: z.string().optional().describe('Optional start date, YYYY-MM-DD.'),
+        to: z.string().optional().describe('Optional end date, YYYY-MM-DD.'),
+        code: z.string().optional().describe('Optional source code, e.g. so-k7m2qx.'),
+        app: z.string().optional().describe('Optional product slug.'),
+        metric: z.string().optional().describe('Optional metric name.'),
+      },
+    },
+    async ({ from, to, code, app, metric }, extra) => {
+      const q = new URLSearchParams();
+      if (from !== undefined && from !== null) q.set('from', String(from));
+      if (to !== undefined && to !== null) q.set('to', String(to));
+      if (code !== undefined && code !== null) q.set('code', String(code));
+      if (app !== undefined && app !== null) q.set('app', String(app));
+      if (metric !== undefined && metric !== null) q.set('metric', String(metric));
+      return toContent(await api(extra).get('/api/conversions/daily' + (q.toString() ? `?${q.toString()}` : '')));
+    }
+  );
+
+  server.registerTool(
+    'save_account_meta_preset',
+    {
+      title: 'Save Account Detail Preset',
+      description:
+        'Values must come from list_account_meta_fields (field keys, allowed values and formats); unknown fields are rejected. Passwords, tokens, cookies, proxy logins, IP addresses, phone numbers and email addresses are rejected in every field, custom keys and notes. Save a named preset of account details to apply later with bulk_set_account_meta (preset_id). Returns the preset with its id.',
+      inputSchema: {
+        name: z.string().describe('Preset name.'),
+        values: z.record(z.unknown()).describe('Field key = value, as in set_account_meta.'),
+      },
+    },
+    async ({ name, values }, extra) => toContent(await api(extra).post('/api/accounts/meta/presets', { name, values }))
+  );
+
+  server.registerTool(
+    'import_accounts',
+    {
+      title: 'Import Accounts',
+      description:
+        'Values must come from list_account_meta_fields (field keys, allowed values and formats); unknown fields are rejected. Passwords, tokens, cookies, proxy logins, IP addresses, phone numbers and email addresses are rejected in every field, custom keys and notes. Create or update accounts and their details in bulk (up to 500 rows). Each row: provider, handle, optional external_key, optional values (field key = value) and optional link_integration. Matches rows to existing accounts and reports per row what would change. dry_run defaults to true and writes nothing; send dry_run false to write. Run the dry run first and check the summary.',
+      inputSchema: {
+        rows: z.array(z.record(z.unknown())).describe('Rows to import, each { provider, handle, external_key?, values?, link_integration? }.'),
+        dry_run: z.boolean().optional().describe('Default true: plan only, nothing is written. Send false to write.'),
+      },
+    },
+    async ({ rows, dry_run }, extra) => toContent(await api(extra).post('/api/accounts/import', { rows, dry_run: dry_run !== false }))
+  );
+
+  server.registerTool(
+    'push_conversions',
+    {
+      title: 'Push Conversions',
+      description:
+        'Write daily conversion counts per source code (up to 5000 rows). Each row: day (YYYY-MM-DD), source_detail (so-xxxxxx), app (product slug), platform (ios, android, web or all), metric (click, install, first_open, signup, trial_start, purchase, revenue_usd_cents, refund), value (whole number) and feeder. The same key again replaces the value. dry_run defaults to true and writes nothing; send dry_run false to write. Read back with list_conversions.',
+      inputSchema: {
+        rows: z.array(z.record(z.unknown())).describe('Rows { day, source_detail, app, platform?, metric, value, feeder? }.'),
+        dry_run: z.boolean().optional().describe('Default true: validate and count only. Send false to write.'),
+      },
+    },
+    async ({ rows, dry_run }, extra) => toContent(await api(extra).post('/api/conversions/daily', { rows, dry_run: dry_run !== false }))
+  );
+
+  server.registerTool(
+    'set_custom_field_def',
+    {
+      title: 'Set Custom Field Definition',
+      description:
+        'Create or update a custom account detail field for this workspace by key. type is text, number, boolean or select; select needs options. Afterwards the field appears in list_account_meta_fields and can be set under custom in set_account_meta. Never put passwords, tokens, cookies, proxy logins, IP addresses, phone numbers or email addresses in any field.',
+      inputSchema: {
+        key: z.string().describe('2 to 40 characters: a-z, 0-9 and _, starting with a letter.'),
+        label: z.string().describe('Display name.'),
+        type: z.string().describe('text, number, boolean or select (see list_account_meta_fields for the current list).'),
+        options: z.array(z.string()).optional().describe('Allowed values, required when type is select.'),
+      },
+    },
+    async ({ key, label, type, options }, extra) => toContent(await api(extra).post('/api/accounts/meta/field-defs', { key, label, type, options }))
+  );
+
+  server.registerTool(
+    'delete_custom_field_def',
+    {
+      title: 'Delete Custom Field Definition',
+      description:
+        'Delete a custom account detail field definition by key. Values already stored on accounts and in the history stay; the field only stops being offered and validated. Keys come from list_account_meta_fields.',
+      inputSchema: {
+        key: z.string().describe('Custom field key.'),
+      },
+    },
+    async ({ key }, extra) => toContent(await api(extra).delete(`/api/accounts/meta/field-defs/${encodeURIComponent(key)}`))
+  );
+
+  server.registerTool(
+    'set_bio_link',
+    {
+      title: 'Set Bio Link',
+      description:
+        'Set or clear the bio link of one account. url is the https destination the account bio should open; it is tagged with the account source code so clicks are counted. Send url null to remove the link. Account ids come from list_accounts; get_account_stats and lookup_source_code show the result.',
+      inputSchema: {
+        account_id: z.string().describe('Account id from list_accounts.'),
+        url: z.string().nullable().describe('https URL, or null to remove the bio link.'),
+      },
+    },
+    async ({ account_id, url }, extra) =>
+      toContent(
+        url === null
+          ? await api(extra).delete(`/api/accounts/${encodeURIComponent(account_id)}/bio-link`)
+          : await api(extra).put(`/api/accounts/${encodeURIComponent(account_id)}/bio-link`, { destination: url })
+      )
   );
 
   server.registerTool(
@@ -859,12 +1107,13 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
       title: 'Schedule / draft a post',
       description:
         'DRIBBBLE: set platformData.dribbble.title (1 to 200 characters) and exactly one GIF/JPG/PNG image <=8MB, exactly 400x300 or 800x600. Select one account with image-upload permission via accountIds. No text-only posts, videos, or threads. Accepted uploads may be processing; uncertain delivery holds automatic retries. ' +
-        'Create a post. Provide a future ISO scheduledAt to schedule it (omit for a draft). platforms are provider keys like "instagram", "tiktok", "twitter", "pinterest". For TIKTOK, platformData.tiktok is REQUIRED and every field in it must be an answer YOU GOT FROM THE HUMAN: who can see the post (privacy), whether comments, duet and stitch are allowed, and whether it promotes their own brand or a third party. Never invent, assume or default those values, and never carry them over from a previous post: TikTok requires the creator to choose them with nothing pre-selected. Call get_tiktok_creator_info first to see the audiences this account may pick and which interactions it has switched off. An incomplete block is rejected naming the fields still missing; in a mixed request only TikTok is refused and the other platforms are still scheduled. TikTok needs mediaUrls and posts to ONE TikTok account at a time. For PINTEREST, mediaUrls must contain exactly one image URL, and platformData.pinterest.boardId is REQUIRED, call list_boards first to get a valid boardId; content becomes the pin description (≤500 chars), platformData.pinterest.title is the pin title (≤100 chars). Optional brand: a niche/play attribution tag for per-play engagement rollups (auto-registers; see list_brands). NOT the AI BrandVoice writing-style profile. ' +
+        'Create a post. Provide a future ISO scheduledAt to schedule it (omit for a draft). For an X Article, target only twitter and select exactly one X account. Set platformData.twitter.article.title and markdown; optional coverImageUrl must be one image URL also present in mediaUrls. Articles publish when scheduledAt is due. ' +
+        'platforms are provider keys like "instagram", "tiktok", "twitter", "pinterest". For TIKTOK, platformData.tiktok is REQUIRED and every field in it must be an answer YOU GOT FROM THE HUMAN: who can see the post (privacy), whether comments, duet and stitch are allowed, and whether it promotes their own brand or a third party. Never invent, assume or default those values, and never carry them over from a previous post: TikTok requires the creator to choose them with nothing pre-selected. Call get_tiktok_creator_info first to see the audiences this account may pick and which interactions it has switched off. An incomplete block is rejected naming the fields still missing; in a mixed request only TikTok is refused and the other platforms are still scheduled. TikTok needs mediaUrls and posts to ONE TikTok account at a time. For PINTEREST, mediaUrls must contain exactly one image URL, and platformData.pinterest.boardId is REQUIRED, call list_boards first to get a valid boardId; content becomes the pin description (≤500 chars), platformData.pinterest.title is the pin title (≤100 chars). Optional brand: a niche/play attribution tag for per-play engagement rollups (auto-registers; see list_brands). NOT the AI BrandVoice writing-style profile. ' +
         'YOUTUBE SHORTS: set platformData.youtube.short=true to publish a YouTube Short (there is no separate Shorts API: the video must be vertical or square and at most 3 minutes, otherwise it is refused with a plain error). The title is optional and defaults to the first line of content (max 100 chars); #Shorts is appended to the description if missing; privacy defaults to private (platformData.youtube.privacyStatus). The published URL is stored as https://youtube.com/shorts/<id>. ' +
         'KICK CHAT: one plain-text message, at most 500 grapheme clusters and 2048 UTF-8 bytes, sent as the connected customer to their own channel only. Select exactly one Kick integration from list_integrations in accountIds and set platformData.kick = {integrationId: that id, broadcasterUserId: its metadata.broadcasterUserId}. Do not invent a channel ID or choose an arbitrary audience. No feed posts, video, media, threads, or other unsupported post fields. An uncertain send is held for review and must never be automatically resubmitted. ' +
         WRITING_STYLE_GUIDELINE,
       inputSchema: z.object({
-        content: z.string().describe('Post text/caption'),
+        content: z.string().describe('Post text/caption. For an X Article, this must exactly match platformData.twitter.article.markdown.'),
         platforms: z.array(z.string()).min(1).describe('Target platform provider keys, including kick for own-channel chat'),
         accountIds: z.array(z.string().min(1)).min(1).optional().describe('Explicit integration ids from list_integrations. Kick and Dribbble each require exactly one selected account of that provider.'),
         collection: z.string().min(1).optional().describe('Named group of accounts; Kick still requires its explicit accountIds selection.'),
@@ -884,6 +1133,7 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
         dmFunnel: dmFunnelInput.optional().describe(DM_FUNNEL_DESCRIPTION),
         platformData: z
           .object({
+            twitter: z.object({ article: z.object({ title: z.string().trim().min(1).describe('Required X Article title.'), markdown: z.string().min(1).describe('Required Markdown body, preserved as an X DraftJS markdown entity; maximum 10,000 weighted characters.'), coverImageUrl: z.string().url().optional().describe('Optional cover image URL; include this same URL in mediaUrls.') }).strict().optional().describe('X Article options. Schedule using scheduledAt; Articles publish when due. X Articles must be the only target platform.') }).strict().optional(),
             listmonk: z.object({
               subject: z.string().trim().min(1).max(998).regex(/^[^\r\n]+$/),
               contentType: z.enum(['plain', 'html']).default('plain'),
@@ -897,6 +1147,14 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
             youtube: z.object({ privacyStatus: z.enum(['private', 'unlisted', 'public']).optional().describe('Defaults to private.'), short: z.boolean().optional().describe('Publish as a YouTube Short: vertical or square video, at most 3 minutes.'), title: z.string().trim().max(100).optional().describe('Optional; defaults to the first line of content, max 100 chars.') }).strict().optional().describe('YouTube options. short=true publishes a Short; #Shorts is appended to the description if missing.'),
             slack: z.object({ integrationId: z.string().min(1), channelId: z.string().regex(/^[CG][A-Z0-9]{8,}$/) }).strict().optional(),
             kick: z.object({ integrationId: z.string().min(1), broadcasterUserId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict().optional().describe('Own-channel chat only. Use the selected integration id and its trusted metadata.broadcasterUserId from list_integrations.'),
+            gmb: z.object({
+              topicType: z.literal('STANDARD').optional(),
+              languageCode: z.string().max(35).optional(),
+              callToAction: z.object({
+                actionType: z.enum(['BOOK', 'ORDER', 'SHOP', 'LEARN_MORE', 'SIGN_UP', 'CALL']),
+                url: z.string().url().optional().describe('Public HTTPS URL; omit for CALL.'),
+              }).strict().optional(),
+            }).strict().optional().describe('Google Business Profile standard update: text up to 1500 characters, at most one JPEG/PNG photo. Choose connected accountIds; never supply a location ID.'),
             pinterest: z
               .object({
                 boardId: z.string().describe('Required. Get valid ids from list_boards.'),
@@ -2918,6 +3176,107 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
   );
 
   server.registerTool(
+    'create_slideshow_test_from_inspiration',
+    {
+      title: 'Create slideshow test',
+      description:
+        'Make a test of 5 slide vertical slideshows from a saved inspiration post: hook photo, tips card, phone lock screen with two app notifications, collage, closer photo, rendered as a 12 second video. ' +
+        'The call returns once the scripts are written, with status "generating"; test_results shows each variant with its slides when ready. ' +
+        'Each finished clip lands in the approval queue as a draft (Instagram drafts are trial reels unless trial_reel is false). This tool never schedules or publishes.',
+      inputSchema: {
+        inspiration_id: z.string().min(1).describe('Saved inspiration id (list_inspiration).'),
+        brand: z.string().min(1).max(1500).describe('Product name, what it is, who it is for and the facts that may be used. Up to 1500 characters.'),
+        models: z.array(z.string()).max(3).optional().describe('Writing models, 1 to 3. Leave out for the default; an unknown id answers with the list.'),
+        count: z.number().int().min(1).max(3).optional().describe('Slideshows per model. Default 3, at most 6 in total.'),
+        app_name: z.string().optional().describe('Name shown on the lock screen notifications. Default: the start of brand.'),
+        icon_url: z.string().optional().describe('Public PNG or JPEG app icon for the notifications.'),
+        network: z.enum(['instagram', 'tiktok']).optional().describe('Default instagram.'),
+        trial_reel: z.boolean().optional().describe('Instagram only: approve as a trial reel. Default true.'),
+        destination_url: z.string().optional().describe('Link to track, added to the caption.'),
+        account_ids: z.array(z.string()).optional().describe('Integration ids to post from (list_integrations).'),
+      },
+      annotations: TOOL_ANNOTATIONS.create_slideshow_test_from_inspiration,
+    },
+    async (a, extra) =>
+      toContent(
+        await api(extra).post('/api/analytics/reach-lab/slideshow-tests', {
+          inspirationId: a.inspiration_id,
+          brand: a.brand,
+          models: a.models,
+          count: a.count,
+          appName: a.app_name,
+          iconUrl: a.icon_url,
+          network: a.network,
+          trialReel: a.trial_reel,
+          destinationUrl: a.destination_url,
+          accountIds: a.account_ids,
+        })
+      )
+  );
+
+  server.registerTool(
+    'list_reaction_clips',
+    {
+      title: 'List reaction clips',
+      description:
+        'List the reaction hooks library: short silent vertical clips of a person reacting, to open a video with. Includes TimeToPost stock clips and the clips this workspace uploaded. Filter by persona, emotion or style.',
+      inputSchema: { persona: z.string().optional(), emotion: z.string().optional(), style: z.string().optional() },
+    },
+    async (args, extra) => toContent(await api(extra).get(`/api/reaction-clips?${new URLSearchParams(Object.entries(args).filter((e): e is [string, string] => typeof e[1] === 'string'))}`))
+  );
+
+  server.registerTool(
+    'get_reaction_clip',
+    {
+      title: 'Get reaction clip',
+      description:
+        'One reaction clip by id (rh-...), with its video, poster and preview URLs and its licence.',
+      inputSchema: { clip_id: z.string().min(1) },
+    },
+    async ({ clip_id }, extra) => toContent(await api(extra).get(`/api/reaction-clips/${encodeURIComponent(clip_id)}`))
+  );
+
+  server.registerTool(
+    'add_reaction_clip',
+    {
+      title: 'Add reaction clip',
+      description:
+        "Add this workspace's own reaction clip (1 to 15 seconds, MP4, MOV or WebM). First upload it with prepare_media_upload and finalize_media_upload (or upload_media), then pass the media URL. Only add footage the workspace has the rights to.",
+      inputSchema: { media_url: z.string().min(1), persona: z.string().optional(), emotion: z.string().optional(), style: z.string().optional() },
+    },
+    async ({ media_url, persona, emotion, style }, extra) => toContent(await api(extra).post('/api/reaction-clips', { mediaUrl: media_url, persona, emotion, style }))
+  );
+
+  server.registerTool(
+    'create_reaction_video',
+    {
+      title: 'Create reaction video',
+      description:
+        'Make a vertical 1080x1920 video: a reaction clip with a caption for up to 3 seconds, then a cut to the app (1 to 6 screenshots at 2 seconds each, or one screen recording). No AI generation. Upload the screenshots first and pass their media URLs. Returns at once with status "queued"; poll get_reaction_video until "ready". It never publishes: pass the ready mediaUrl to schedule_post or a draft.',
+      inputSchema: {
+        reaction_clip_id: z.string().min(1).describe('Id from list_reaction_clips.'),
+        caption: z.string().min(3).max(80).describe('3 to 80 characters, no emoji.'),
+        screenshots: z.array(z.string()).min(1).max(6).optional().describe('Media URLs of PNG, JPEG or WebP screenshots, in order.'),
+        recording: z.string().optional().describe('Media URL of one screen recording, instead of screenshots.'),
+        music: z.enum(['none', 'soft', 'pulse', 'bright']).optional().describe('Default none (silent track).'),
+        test_id: z.string().max(200).optional().describe('Optional test id. The result carries a testMeta object to pass to schedule_post.'),
+      },
+    },
+    async ({ reaction_clip_id, caption, screenshots, recording, music, test_id }, extra) => toContent(await api(extra).post('/api/reaction-videos', { reactionClipId: reaction_clip_id, caption, screenshots, recording, music, testId: test_id }))
+  );
+
+  server.registerTool(
+    'get_reaction_video',
+    {
+      title: 'Get reaction video',
+      description:
+        'Status of one reaction video: queued, rendering, ready (with mediaUrl) or failed (with failReason).',
+      inputSchema: { video_id: z.string().min(1) },
+    },
+    async ({ video_id }, extra) => toContent(await api(extra).get(`/api/reaction-videos/${encodeURIComponent(video_id)}`))
+  );
+
+  server.registerTool(
     'create_video_spinoff',
     {
       title: 'Create video spin-off',
@@ -3007,6 +3366,54 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
   );
 
   server.registerTool(
+    'list_clone_products',
+    {
+      title: 'List clone products',
+      description:
+        "Products a post can be cloned for with clone_from_url: the workspace's brands that have a description, plus TimeToPost's own products where the workspace may use them. `defaultProduct` is used when clone_from_url gets no product. On a plan without Reach the answer is {locked: true}.",
+      inputSchema: {},
+    },
+    async (_args, extra) => toContent(await api(extra).get('/api/analytics/reach-lab/clone-products'))
+  );
+
+  server.registerTool(
+    'clone_from_url',
+    {
+      title: 'Clone a post for a product',
+      description:
+        "Clone what works: turn one post link (X, TikTok, Instagram, YouTube Shorts, LinkedIn, Threads, Bluesky, Pinterest or any page) into a copy of its structure for one of the workspace's products. Saves the post as inspiration (same reading rules as add_inspiration), then returns why the source works, one draft post for the product in the same structure with new words, a video brief (first 2 seconds, beats with timing, what to keep from the source: camera, framing, lighting, pacing; what to swap: product, demo, proof; an original presenter or a screen recording, never the source creator or a lookalike), an image brief and a test id. The draft waits in the approval queue (list_approvals, approve_draft) with the source link and the test id in its testMeta. It is NEVER scheduled or published by this tool, even when auto-schedule is on. For TikTok, Reels and Shorts the network often shares no caption: pass `text` (caption or transcript) or `notes` (what happens in the video), otherwise the answer is 422 text_required. Uses the monthly AI allowance (get_ai_usage). Product default: Clef where available, see list_clone_products.",
+      inputSchema: {
+        url: z.string().max(2000).optional().describe('Link to the source post. Omit when inspiration_id is given.'),
+        inspiration_id: z.string().optional().describe('Use a post already saved (list_inspiration) instead of a URL.'),
+        product: z.string().max(60).optional().describe('Product slug from list_clone_products. Default: Clef, else the first product.'),
+        product_notes: z.string().max(1500).optional().describe('What the product is, who it is for and the facts that may be used. Needed when the product is not in list_clone_products.'),
+        text: z.string().max(5000).optional().describe('Caption or transcript of the source, when the network does not share it.'),
+        notes: z.string().max(1500).optional().describe('What happens in the source video, in a line or two.'),
+        network: z.enum(['twitter', 'x', 'threads', 'bluesky', 'linkedin', 'facebook', 'mastodon']).optional().describe('Network the draft post is written for. Default twitter (X).'),
+        destination_url: z.string().url().max(500).optional().describe('Optional https link added to the draft.'),
+        account_ids: reachAccountIds,
+        direction: z.string().max(300).optional().describe('Optional steer in one sentence.'),
+      },
+    },
+    async ({ url, inspiration_id, product, product_notes, text, notes, network, destination_url, account_ids, direction }, extra) =>
+      toContent(
+        await api(extra).post('/api/analytics/reach-lab/clones', {
+          url,
+          inspirationId: inspiration_id,
+          product,
+          productNotes: product_notes,
+          text,
+          notes,
+          network,
+          destinationUrl: destination_url,
+          accountIds: account_ids,
+          steer: direction,
+          via: 'mcp',
+        })
+      )
+  );
+
+  server.registerTool(
     'list_tests',
     {
       title: 'List tests',
@@ -3049,6 +3456,11 @@ export function registerTools(mcpServer: McpServer, apiFor: ApiFor) {
 }
 
 export const TOOL_NAMES = [
+  'list_reaction_clips',
+  'get_reaction_clip',
+  'add_reaction_clip',
+  'create_reaction_video',
+  'get_reaction_video',
   'reach_summary',
   'reach_list_posts',
   'reach_get_post',
@@ -3065,9 +3477,12 @@ export const TOOL_NAMES = [
   'remove_inspiration',
   'get_ai_usage',
   'create_video_spinoff',
+  'create_slideshow_test_from_inspiration',
   'get_test_settings',
   'set_test_settings',
   'create_test_from_url',
+  'list_clone_products',
+  'clone_from_url',
   'list_tests',
   'test_results',
   'promote_winner',
@@ -3094,6 +3509,18 @@ export const TOOL_NAMES = [
   'bulk_set_account_meta',
   'get_account_meta_history',
   'get_analytics_by_meta',
+  'list_account_meta_presets',
+  'get_account_stats',
+  'lookup_source_code',
+  'export_source_codes',
+  'get_conversions_summary',
+  'list_conversions',
+  'save_account_meta_preset',
+  'import_accounts',
+  'push_conversions',
+  'set_custom_field_def',
+  'delete_custom_field_def',
+  'set_bio_link',
   'schedule_post',
   'publish_post',
   'update_post',

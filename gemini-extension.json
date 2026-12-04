@@ -1,6 +1,6 @@
 {
   "name": "timetopost",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Draft, approve and schedule social posts and run AutoSEO blog workflows with TimeToPost.",
   "mcpServers": {
     "timetopost": { "httpUrl": "https://api.timetopost.co/mcp" }
