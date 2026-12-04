@@ -57,6 +57,19 @@ clients that accept URL-based MCP configuration:
 Client-specific setup details are in the [public docs](https://timetopost.co/docs/mcp/).
 You can revoke access from **Settings → Apps & API** in TimeToPost.
 
+## Cursor
+
+This repo is a Cursor plugin (`timetopost`) for drafting, scheduling and
+approving social posts on X, LinkedIn, Instagram, TikTok and other connected
+networks. The plugin connects Cursor to the hosted MCP server at
+`https://api.timetopost.co/mcp`. Sign in with OAuth when Cursor asks. There is
+no API key to copy.
+
+- [TimeToPost for Cursor](https://timetopost.co/cursor/)
+- [MCP docs](https://timetopost.co/docs/mcp/)
+- [Privacy](https://timetopost.co/privacy/)
+- [Terms](https://timetopost.co/terms/)
+
 ## Claude Code plugin and skill
 
 This repo is also a Claude plugin marketplace. The `timetopost` plugin in
