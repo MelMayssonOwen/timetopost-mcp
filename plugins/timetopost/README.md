@@ -1,11 +1,11 @@
 # TimeToPost
 
-TimeToPost is a social media scheduler your assistant can operate. This plugin connects Claude to your TimeToPost workspace and adds two skills that run the common workflows from start to finish.
+TimeToPost is a social media scheduler your assistant can operate. This plugin connects Claude to your TimeToPost workspace and adds four skills that run the common workflows from start to finish.
 
 ## What it does
 
 - Writes post drafts in the voice of each connected account and saves them in TimeToPost.
-- Schedules posts at the best time for each account, based on that account's own engagement history.
+- Schedules posts at your best times, based on your workspace's own engagement history on each network (paid plans).
 - Publishes to 17 networks, including Instagram, X, TikTok, LinkedIn, Threads, YouTube, Bluesky and Mastodon.
 - Reads post performance and summarizes what worked.
 - Connects a blog and prepares AutoSEO article drafts from researched topics.
@@ -29,8 +29,10 @@ In Claude Code, install it in one step:
 
 ## What is included
 
-- Connector: the hosted TimeToPost MCP server at `https://api.timetopost.co/mcp` (106 tools).
+- Connector: the hosted TimeToPost MCP server at `https://api.timetopost.co/mcp` (114 tools).
 - Skill `schedule-social-posts`: drafting, timing and scheduling.
+- Skill `best-times`: best posting times in your time zone and scheduling into them.
+- Skill `read-stats`: post, account and funnel numbers.
 - Skill `timetopost-autoseo-blog`: site connection, topic research and article drafts.
 
 ## Data

@@ -9,9 +9,9 @@ Names and inputs follow the hosted TimeToPost MCP server (https://api.timetopost
 | `whoami` | Authenticated user, workspace, org warnings, token capabilities and `canPublish`. Call first. |
 | `get_capabilities` | Machine-readable capability map, including this org's live connections and platform availability. |
 | `list_integrations` | Connected accounts, ids and status. |
-| `list_posts` | Posts in the org. Optional `status`: DRAFT, SCHEDULED, PUBLISHING, PUBLISHED, FAILED, PARTIAL. Read it for voice. |
+| `list_posts` | Posts in the org. Optional `status`: draft, scheduled, publishing, published, failed, partial (lowercase). Read it for voice. |
 | `get_post` | One post by `id`: status, scheduled and published times, permalinks. |
-| `get_optimal_times` | Suggested posting times from the org's history. |
+| `get_optimal_times` | Suggested posting times (UTC) from the org's history, per network. Paid plans. See the `best-times` skill. |
 | `prompt_suggest` | Ranked hook or video prompt scaffolds. `kind`: POST_HOOK or VIDEO. Optional `niche`, `platform`. |
 | `list_brands` | Attribution tags used for engagement rollups. |
 | `scheduler_status` | Health of the background scheduler. |
@@ -49,6 +49,7 @@ Only the `posts` source can be approved over MCP. Trend, build-in-public and DM 
 | --- | --- |
 | `publish_post` | Queue an existing draft, scheduled or failed post for the next scheduler tick. Goes live. Only when the user explicitly asks. |
 | `publish_thread` | Goes live. Only when the user explicitly asks. X thread in one call: `segments[]` (each 280 chars or fewer), optional `schedule_at`, `brand`. Without `schedule_at` it goes out on the next tick. |
+| `update_post` | Edit or reschedule a draft or scheduled post in place. Giving a draft a `scheduledAt` schedules it. |
 | `cancel_post` | Delete a post, including a scheduled one. |
 
 ## Other

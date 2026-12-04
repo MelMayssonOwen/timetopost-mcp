@@ -22,7 +22,7 @@ The current list is always at https://timetopost.co/docs/integrations/
 
 Mirror posting: post on X and it is mirrored to your other connected networks.
 
-The hosted server exposes 106 tools; the npm/stdio package exposes 98 of them.
+The hosted server exposes 114 tools; the npm/stdio package (0.4.2) exposes 98 of them.
 Call `get_capabilities` for what your workspace can use.
 
 - Hosted MCP endpoint: **https://api.timetopost.co/mcp**
