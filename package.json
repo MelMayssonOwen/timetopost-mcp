@@ -5,7 +5,7 @@
   "description": "Official MCP server for TimeToPost. AI agents schedule and publish to 17 social networks, manage approval-gated drafts, read analytics and run AutoSEO workflows.",
   "type": "module",
   "license": "MIT",
-  "homepage": "https://timetopost.co/docs/mcp/",
+  "homepage": "https://go.timetopost.co/npm",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/MelMayssonOwen/timetopost-mcp.git"

@@ -9,7 +9,7 @@ description: Open-source (MIT) MCP server that lets Claude, Cursor and other AI 
 
 - **Hosted server:** `https://api.timetopost.co/mcp` (sign in from the browser, no token to paste)
 - **npm package:** [`timetopost-mcp`](https://www.npmjs.com/package/timetopost-mcp) (stdio)
-- **Product docs:** [timetopost.co/mcp](https://timetopost.co/mcp?utm_source=github&utm_medium=docs&utm_campaign=ttp-mcp-docs)
+- **Product docs:** [TimeToPost MCP](https://go.timetopost.co/github)
 
 *Made by the TimeToPost team.*
 
