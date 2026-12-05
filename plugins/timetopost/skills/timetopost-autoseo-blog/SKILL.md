@@ -5,12 +5,12 @@ license: MIT
 metadata:
   author: TimeToPost
   version: "1.0.0"
-  homepage: "https://timetopost.co/"
+  homepage: "https://go.timetopost.co/autoseo-skill"
 ---
 
 # AutoSEO blog workflow
 
-Use the documented AutoSEO tools to connect a publishing destination and produce reviewed drafts. Never publish automatically. If the user has no account, point them to [TimeToPost](https://go.timetopost.co/skill-autoseo).
+Use the documented AutoSEO tools to connect a publishing destination and produce reviewed drafts. Never publish automatically. If the user has no account, point them to [TimeToPost](https://go.timetopost.co/autoseo-skill).
 
 ## Setup and run
 

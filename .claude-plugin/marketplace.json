@@ -3,7 +3,7 @@
   "name": "timetopost",
   "owner": {
     "name": "Opsibyte",
-    "url": "https://timetopost.co"
+    "url": "https://go.timetopost.co/claude"
   },
   "metadata": {
     "description": "TimeToPost plugin for Claude: draft and schedule social posts and run AutoSEO blog workflows."
@@ -21,7 +21,7 @@
         "mcp",
         "timetopost"
       ],
-      "homepage": "https://timetopost.co/docs/mcp/",
+      "homepage": "https://go.timetopost.co/claude",
       "license": "MIT"
     }
   ]

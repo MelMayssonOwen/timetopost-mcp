@@ -41,7 +41,7 @@ The plugin sends your requests, post text and media references to your TimeToPos
 
 - Privacy: https://timetopost.co/privacy/
 - Terms: https://timetopost.co/terms/
-- Docs: https://timetopost.co/docs/mcp/
-- Website: https://go.timetopost.co/mkt-claude-plugin
+- Docs: https://go.timetopost.co/claude-docs
+- Website: https://go.timetopost.co/claude
 
 MIT licensed.

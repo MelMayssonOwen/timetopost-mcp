@@ -4,7 +4,7 @@
 
 **A social media scheduler for AI agents.** This is the official
 [Model Context Protocol](https://modelcontextprotocol.io) server for
-[TimeToPost](https://timetopost.co). Connect it to Claude, Cursor, VS Code,
+[TimeToPost](https://go.timetopost.co/github). Connect it to Claude, Cursor, VS Code,
 Windsurf, ChatGPT or any MCP client and your agent can write drafts, queue them
 in an approval inbox, schedule or publish posts to 17 networks, pick the best
 time to post from your own engagement history, read analytics, upload media,
@@ -18,7 +18,7 @@ approves before anything goes live.
 
 Supported networks (17): Instagram, X, Bluesky, Mastodon, Pixelfed, Telegram, Tumblr, WordPress, Ghost, DEV, Write.as, Whop, Buttondown, TikTok, LinkedIn, Threads and YouTube.
 Coming soon: Nostr, Pinterest, Listmonk, Discord, Slack, Lemmy, Dribbble, Kick, Twitch and Farcaster.
-The current list is always at https://timetopost.co/docs/integrations/
+The current list is always at https://go.timetopost.co/github-networks
 
 Mirror posting: post on X and it is mirrored to your other connected networks.
 
@@ -26,7 +26,7 @@ The hosted server exposes 126 tools; the npm/stdio package (0.5.0) exposes 118 o
 Call `get_capabilities` for what your workspace can use.
 
 - Hosted MCP endpoint: **https://api.timetopost.co/mcp**
-- Public setup and tool documentation: **[TimeToPost MCP docs](https://timetopost.co/docs/mcp/)**
+- Public setup and tool documentation: **[TimeToPost MCP docs](https://go.timetopost.co/github-docs)**
 
 ## Recommended setup: hosted server with OAuth
 
@@ -54,7 +54,7 @@ clients that accept URL-based MCP configuration:
 }
 ```
 
-Client-specific setup details are in the [public docs](https://timetopost.co/docs/mcp/).
+Client-specific setup details are in the [public docs](https://go.timetopost.co/github-docs).
 You can revoke access from **Settings → Apps & API** in TimeToPost.
 
 ## Cursor
@@ -65,8 +65,8 @@ networks. The plugin connects Cursor to the hosted MCP server at
 `https://api.timetopost.co/mcp`. Sign in with OAuth when Cursor asks. There is
 no API key to copy.
 
-- [TimeToPost for Cursor](https://timetopost.co/cursor/)
-- [MCP docs](https://timetopost.co/docs/mcp/)
+- [TimeToPost for Cursor](https://go.timetopost.co/cursor)
+- [MCP docs](https://go.timetopost.co/github-docs)
 - [Privacy](https://timetopost.co/privacy/)
 - [Terms](https://timetopost.co/terms/)
 
